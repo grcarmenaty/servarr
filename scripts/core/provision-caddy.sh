@@ -24,6 +24,14 @@ if ! command -v caddy >/dev/null 2>&1; then
     apt-get install -y caddy
 fi
 
+# Login for the bank importer (see the Caddyfile). Kept on a re-run.
+if [[ ! -s /root/importer.password ]]; then
+    (umask 077; head -c 12 /dev/urandom | base64 | tr '+/' 'xy' > /root/importer.password)
+fi
+mkdir -p /etc/caddy
+(umask 077; hash="$(caddy hash-password < /root/importer.password)"; echo "bank ${hash}" > /etc/caddy/importer-login)
+chown caddy:caddy /etc/caddy/importer-login
+
 echo "==> installing Caddyfile + portal page"
 caddy validate --adapter caddyfile --config /root/Caddyfile     # before replacing the working one
 install -D -m 644 /root/index.html /var/www/home/index.html

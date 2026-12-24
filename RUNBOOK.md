@@ -8,6 +8,15 @@ in `docs/`; this page is only what to do.
 > services were started for real in containers. None of it has run on real
 > hardware yet. Expect surprises, mainly around disks, network ports and the GPU.
 
+Least proven, so go slowly and check the result before you repeat the step:
+
+| Phase | What | Check |
+|---|---|---|
+| 6 | the first encrypted Ceph disk | `ceph osd tree` shows it `up`; reboot that node once and look again |
+| 9 | the shared Nextcloud folder | in cloud1: `mount \| grep nextcloud`; then reboot cloud1 once and log in |
+| 10 | failover | the drill there |
+| 14 | the Tesla P40 | the measurements in docs/16 |
+
 **Where commands run**
 
 | Marker | Meaning |

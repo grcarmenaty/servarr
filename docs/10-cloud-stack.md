@@ -29,7 +29,7 @@ Paperless, Guacamole and a set of smaller apps.
 |---------|-------|-----|
 | Nextcloud | cloud1, cloud2 :8080 | `http://cloud.home.lan` |
 | Firefly III | cloud-data :8082 | `http://money.home.lan` |
-| Bank importer | cloud-data :8081 | `https://money-import.home.lan` |
+| Bank importer (password: see *Connecting your banks*) | cloud-data :8081, Caddy only | `https://money-import.home.lan` |
 | Paperless-ngx | cloud-data :8000 | `http://paperless.home.lan` |
 | SearXNG | cloud-data :8083 | `http://search.home.lan` |
 | Guacamole (docs/15) | cloud-data :8085 | `http://desktop.home.lan` |
@@ -135,8 +135,8 @@ bash deploy-guest.sh cloud1
   are on the root disk.
 - The disks are encrypted by Ceph (docs/05). Leave Nextcloud's own server-side
   encryption off; it causes trouble with external storage and previews.
-- Postgres and Valkey accept connections from cloud1 and cloud2 only.
-  `db-firewall.sh` sets this up before Docker starts. Each app has its own
+- Postgres and Valkey accept connections from cloud1 and cloud2 only, the bank
+  importer only from Caddy. `db-firewall.sh` sets this up before Docker starts. Each app has its own
   database user, which cannot open the databases of the others.
 - The NFS share is exported to those two addresses only.
 - After a power cut, cloud1 and cloud2 wait until cloud-data is up before they
@@ -170,8 +170,14 @@ your asset accounts, then connect your banks.
 | GoCardless Bank Account Data | banks in the EEA | you already have an account there |
 | CSV or camt.053 file | any bank that can export one | your bank is not covered |
 
-⚠ The importer has no login of its own. Anyone on your LAN or VPN who opens it can
-use the access you give it below.
+The importer has no login of its own, so Caddy asks for one: name `bank`, password
+from the node that runs container 102:
+
+```bash
+pct exec 102 -- cat /root/importer.password
+```
+
+Port 8081 itself answers only to Caddy.
 
 **Set up Enable Banking**, once:
 

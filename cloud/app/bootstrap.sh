@@ -7,10 +7,6 @@ cd "$(dirname "$0")" || exit 1
 source ./guest-lib.sh
 guest_init
 
-# Without a limit one crash-looping container fills the root disk with logs.
-mkdir -p /etc/docker
-[[ -f /etc/docker/daemon.json ]] \
-    || echo '{ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }' > /etc/docker/daemon.json
 install_docker
 
 # ── NFS mount of the shared Nextcloud directories ────────────────────────

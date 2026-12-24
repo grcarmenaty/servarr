@@ -86,7 +86,9 @@ check "a changed address replaces the old one" bash -c 'grep -q 7.99 /etc/export
 echo "- database firewall"
 printf '#!/bin/sh\necho "iptables-restore $*" >> $CALLS; cat > /tmp/rules\n' > /tmp/stubs/iptables-restore
 check "it runs with a value with spaces in .env" bash db-firewall.sh
-check "both servers are let in, the rest is dropped" test "$(grep -c RETURN /tmp/rules)$(grep -c DROP /tmp/rules)" = 21
+check "both servers are let in, the rest is dropped" test "$(grep -c 'CLOUD-DB.*RETURN' /tmp/rules)$(grep -c 'CLOUD-DB.*DROP' /tmp/rules)" = 21
+check "only Caddy reaches the bank importer" test "$(grep -c 'CLOUD-IMPORTER -s 192.168.7.6 -j RETURN' /tmp/rules)$(grep -c 'CLOUD-IMPORTER -j DROP' /tmp/rules)" = 11
+check "Caddy asks for a password there" bash -c "sed -n '/money-import/,/^}/p' /repo/scripts/core/Caddyfile | grep -q basic_auth"
 
 echo "- bank import"
 cat > /tmp/importer.py <<'PY'

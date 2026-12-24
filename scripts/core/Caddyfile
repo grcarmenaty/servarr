@@ -138,7 +138,14 @@ http://money.@DOMAIN@ {
 
 https://money-import.@DOMAIN@ {
 	tls internal
-	reverse_proxy @CLOUDDATA_IP@:8081
+	# The importer has no login of its own and can read your bank accounts.
+	# Name and password: /root/importer.password in this container.
+	basic_auth {
+		import /etc/caddy/importer-login
+	}
+	reverse_proxy @CLOUDDATA_IP@:8081 {
+		header_up -Authorization
+	}
 }
 
 http://paperless.@DOMAIN@ {
