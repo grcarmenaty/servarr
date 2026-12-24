@@ -11,7 +11,7 @@ The model holds no credentials, no shell and no free-form command field. That
 matters more than usual here: an abliterated model will not refuse a bad idea,
 so every limit has to live outside it.
 
-  aiops alerts            rules only, no model (hourly timer)
+  aiops alerts            rules only, no model (every 15 minutes)
   aiops report            rules + model + saved report (daily timer)
   aiops check             test the Proxmox token, model and ntfy settings
   aiops list              show open proposals
@@ -20,7 +20,9 @@ so every limit has to live outside it.
 import argparse
 import configparser
 import datetime as dt
+import fcntl
 import hashlib
+from http.client import HTTPException
 import json
 import os
 import re
@@ -44,7 +46,8 @@ GET_ALLOWED = [re.compile(p) for p in (
     r"/cluster/ceph/status", r"/cluster/ha/status/current",
     r"/cluster/backup-info/not-backed-up",
     r"/nodes/[A-Za-z0-9-]+/(status|apt/update|disks/list)",
-    r"/nodes/[A-Za-z0-9-]+/storage/[A-Za-z0-9._-]+/content\?content=backup",
+    r"/nodes/[A-Za-z0-9-]+/tasks\?typefilter=vzdump&limit=1000&since=[0-9]+",
+    r"/nodes/[A-Za-z0-9-]+/tasks/UPID:[A-Za-z0-9:@!._-]+/log\?limit=0",
 )]
 
 
@@ -86,12 +89,20 @@ def http(url, *, method="GET", headers=None, body=None, timeout=20, cafile=None)
         ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
         handlers.append(urllib.request.HTTPSHandler(context=ctx))
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    with urllib.request.build_opener(*handlers).open(req, timeout=timeout) as resp:
-        return resp.read(20_000_000)
+    try:
+        with urllib.request.build_opener(*handlers).open(req, timeout=timeout) as resp:
+            return resp.read(20_000_000)
+    except HTTPException as e:  # an answer that is not HTTP
+        raise OSError(f"{type(e).__name__}: {e}") from e
 
 
 class PVE:
+    # Seconds for all reads together. A hung node answers nothing for 30 seconds
+    # per request; the alert has to go out before systemd stops the run.
+    BUDGET = 120
+
     def __init__(self, conf, token):
+        self.until = time.time() + self.BUDGET
         self.hosts = conf.get("proxmox", "hosts").replace(",", " ").split()
         self.ca = conf.get("proxmox", "ca_file")
         self.token = token.strip()
@@ -99,10 +110,14 @@ class PVE:
     def _call(self, method, path, body=None):
         errors = []
         for host in list(self.hosts):
+            left = self.until - time.time()
+            if left <= 0:
+                errors.append("out of time")
+                break
             try:
                 raw = http(f"https://{host}:{API_PORT}/api2/json{path}", method=method, body=body,
                            headers={"Authorization": f"PVEAPIToken={self.token}"},
-                           cafile=self.ca, timeout=30)
+                           cafile=self.ca, timeout=min(30, max(left, 1)))
                 self.hosts.sort(key=lambda h: h != host)  # stay on a node that answers
                 return json.loads(raw).get("data")
             except urllib.error.HTTPError as e:
@@ -126,41 +141,54 @@ class PVE:
 
 # -- collect ------------------------------------------------------------------
 
-def collect(pve, conf):
-    """Return raw facts; a failed source is recorded, never silently skipped."""
-    data = {"errors": [], "now": time.time()}
+def collect(pve, conf, quick=False):
+    """Return raw facts; a failed source is recorded, never silently skipped.
+    quick: only what can be critical, for the alerts."""
+    # hidden: key prefixes of findings that cannot be seen right now
+    data = {"errors": {}, "hidden": [], "now": time.time()}
 
-    def grab(key, path, default):
+    def grab(key, path, default, *hides):
         try:
             got = pve.get(path)
             data[key] = default if got is None else got
         except Fail as e:
             data[key] = default
-            data["errors"].append(clean(e))
+            data["errors"][key] = clean(e)
+            data["hidden"] += hides
 
     pve.get("/version")  # fail loudly when the API or token is unusable
-    grab("status", "/cluster/status", [])
-    grab("resources", "/cluster/resources", [])
-    grab("tasks", "/cluster/tasks", [])
-    grab("ceph", "/cluster/ceph/status", {})
-    grab("ha", "/cluster/ha/status/current", [])
-    grab("uncovered", "/cluster/backup-info/not-backed-up", [])
+    grab("status", "/cluster/status", [], "quorum", "node:", "smart:")
+    grab("ceph", "/cluster/ceph/status", {}, "ceph:")
+    grab("resources", "/cluster/resources", [], "storage:")
+    grab("ha", "/cluster/ha/status/current", [], "ha:")
+    data["tasks"], data["uncovered"] = [], []
+    if not quick:
+        grab("tasks", "/cluster/tasks", [])
+        grab("uncovered", "/cluster/backup-info/not-backed-up", [])
 
-    online = [n["name"] for n in data["status"]
-              if n.get("type") == "node" and n.get("online") and NAME_RE.fullmatch(n["name"])]
+    online = []
+    for n in data["status"]:
+        if n.get("type") == "node" and NAME_RE.fullmatch(str(n.get("name"))):
+            if n.get("online"):
+                online.append(n["name"])
+            else:
+                data["hidden"] += [f"smart:{n['name']}:", f"storage:{n['name']}/"]
     data["nodes"] = {}
     for node in online:
-        for part in ("status", "apt/update", "disks/list"):
-            grab(f"{node}:{part}", f"/nodes/{node}/{part}", {} if part == "status" else [])
-        data["nodes"][node] = {p: data.pop(f"{node}:{p}") for p in ("status", "apt/update", "disks/list")}
+        parts = data["nodes"][node] = {"status": {}, "apt/update": [], "disks/list": []}
+        for part in ("disks/list",) if quick else parts:
+            grab(f"{node}:{part}", f"/nodes/{node}/{part}", parts[part],
+                 *([f"smart:{node}:"] if part == "disks/list" else []))
+            parts[part] = data.pop(f"{node}:{part}")
 
-    store = conf.get("backup", "storage", fallback="")
     data["backups"] = None
-    if store and online:
-        before = len(data["errors"])
-        grab("backups", f"/nodes/{online[0]}/storage/{store}/content?content=backup", [])
-        if len(data["errors"]) > before:
-            data["backups"] = None  # unknown, which is not the same as "no backups"
+    if conf.get("backup", "storage", fallback="") and not quick:
+        nodes = [n for n in data["status"] if n.get("type") == "node"]
+        if online and len(online) == len(nodes):  # a missing node may hold the newest ones
+            try:
+                data["backups"] = recent_backups(pve, conf, online, data["now"])
+            except Fail as e:
+                data["errors"]["backups"] = clean(e)
 
     data["services"] = []
     for name, spec in (conf.items("services") if conf.has_section("services") else []):
@@ -176,6 +204,21 @@ def collect(pve, conf):
     return data
 
 
+def recent_backups(pve, conf, nodes, now):
+    """Guests with a finished backup in the allowed time, from the logs of the
+    backup tasks. Not from the storage: Proxmox shows backup files only to
+    accounts that may also delete them, and gives everyone else an empty list."""
+    since = int(now - 3600 * conf.getfloat("rules", "backup_max_age_hours", fallback=192))
+    want = re.compile(rf"starting new backup job: .*--storage {re.escape(conf.get('backup', 'storage'))}(\s|$)")
+    done = set()
+    for node in nodes:
+        for task in pve.get(f"/nodes/{node}/tasks?typefilter=vzdump&limit=1000&since={since}") or []:
+            log = [str(x.get("t", "")) for x in pve.get(f"/nodes/{node}/tasks/{task.get('upid')}/log?limit=0") or []]
+            if any(want.search(x) for x in log):
+                done |= {int(m.group(1)) for x in log if (m := re.match(r"INFO: Finished Backup of VM (\d+) ", x))}
+    return done
+
+
 # -- rules --------------------------------------------------------------------
 
 def evaluate(data, conf):
@@ -189,8 +232,9 @@ def evaluate(data, conf):
     def add(sev, key, text):
         found.append({"key": key, "sev": sev, "text": clean(text, 300)})
 
-    for err in data["errors"]:
-        add("warn", "collect:" + err[:60], f"could not read a source: {err}")
+    for source, err in data["errors"].items():
+        # Without these two nobody knows whether the cluster is in trouble.
+        add("crit" if source in ("status", "ceph") else "warn", f"collect:{source}", f"could not read a source: {err}")
 
     cluster = next((x for x in data["status"] if x.get("type") == "cluster"), None)
     quorate = bool(cluster and cluster.get("quorate"))
@@ -246,17 +290,10 @@ def evaluate(data, conf):
                 offer("restart-guest", s["vmid"])
 
     if data["backups"] is not None:
-        latest = {}
-        for b in data["backups"]:
-            if b.get("vmid"):
-                latest[int(b["vmid"])] = max(latest.get(int(b["vmid"]), 0), b.get("ctime", 0))
         for vmid, g in sorted(guests.items()):
-            if vmid in ignore:
-                continue
-            age = (now - latest[vmid]) / 3600 if vmid in latest else None
-            if age is None or age > backup_h:
-                what = "has no backup" if age is None else f"was last backed up {age / 24:.1f} days ago"
-                add("warn", f"backup:{vmid}", f"guest {vmid} ({g.get('name')}) {what}")
+            if vmid not in ignore and vmid not in data["backups"]:
+                add("warn", f"backup:{vmid}", f"guest {vmid} ({g.get('name')}) has no finished backup "
+                                              f"in the last {backup_h / 24:.0f} days")
                 offer("retry-backup", vmid)
     for u in data["uncovered"]:
         if int(u.get("vmid", 0)) not in ignore:
@@ -274,7 +311,7 @@ def evaluate(data, conf):
             add("warn", f"rootfs:{node}", f"{node} root disk is {100 * root['used'] / root['total']:.0f}% full")
         for d in parts["disks/list"]:
             if d.get("health") not in (None, "", "PASSED", "OK", "UNKNOWN"):
-                add("crit", f"smart:{node}:{d.get('devpath')}",
+                add("warn" if "disabled" in str(d["health"]).lower() else "crit", f"smart:{node}:{d.get('devpath')}",
                     f"{node} disk {d.get('devpath')} ({d.get('model')}) SMART health: {d.get('health')}")
         if parts["apt/update"]:
             names = ", ".join(sorted(str(p.get("Package")) for p in parts["apt/update"])[:12])
@@ -322,10 +359,10 @@ def ask_model(conf, found, actions, changes):
         # A thinking model can spend the whole budget before the first brace.
         "chat_template_kwargs": {"enable_thinking": conf.getboolean("model", "thinking", fallback=False)}}
     headers = {"Content-Type": "application/json"}
-    if conf.get("model", "key_file", fallback=""):
-        with open(conf.get("model", "key_file")) as fh:
-            headers["Authorization"] = "Bearer " + fh.read().strip()
     try:
+        if conf.get("model", "key_file", fallback=""):
+            with open(conf.get("model", "key_file")) as fh:
+                headers["Authorization"] = "Bearer " + fh.read().strip()
         raw = http(conf.get("model", "url").rstrip("/") + "/chat/completions", method="POST",
                    headers=headers, body=json.dumps(body).encode(),
                    timeout=conf.getint("model", "timeout", fallback=900))
@@ -335,8 +372,14 @@ def ask_model(conf, found, actions, changes):
         return check_answer(json.loads(choice["message"]["content"]), {f["id"] for f in shown}, actions)
     except urllib.error.HTTPError as e:
         raise Fail(f"model server: HTTP {e.code}") from e
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError) as e:
         raise Fail(f"model: {clean(e, 120) or type(e).__name__}") from e
+
+
+def no_links(text):
+    """Phones turn addresses into links. The model does not get to place one."""
+    text = re.sub(r"(?<=\w)\.(?=[^\W\d]{2})", "[.]", text.replace("://", "[:]//"))
+    return re.sub(r"\b(\d+)\.(\d+)\.(\d+)\.(\d+)\b", r"\1[.]\2[.]\3[.]\4", text)
 
 
 def check_answer(ans, evidence, actions):
@@ -351,7 +394,8 @@ def check_answer(ans, evidence, actions):
         raise Fail("the answer cites evidence that does not exist")
     if any(p not in actions for p in ans["proposals"]):
         raise Fail("the answer proposes an action that is not allowed")
-    ans["summary"], ans["likely_cause"] = clean(ans["summary"], 1200), clean(ans["likely_cause"], 600)
+    ans["summary"] = no_links(clean(ans["summary"], 1200))
+    ans["likely_cause"] = no_links(clean(ans["likely_cause"], 600))
     ans["proposals"] = list(dict.fromkeys(ans["proposals"]))[:3]
     return ans
 
@@ -377,18 +421,24 @@ def write_file(path, text):
     os.replace(tmp, path)
 
 
+def fit(text, limit):
+    """Shorten to a number of bytes, visibly."""
+    raw = text.encode()
+    return text if len(raw) <= limit else raw[:limit - 12].decode(errors="ignore").rstrip() + "\n... (cut)\n"
+
+
 def notify(conf, title, message, priority=3):
     url = conf.get("ntfy", "url", fallback="")
     if not url:
         return
-    message = message.encode()[:3800].decode(errors="ignore")  # ntfy's limit is 4096 bytes
+    message = fit(message, 3800)  # ntfy's limit is 4096 bytes, and 8192 for the whole request
     headers = {"Content-Type": "application/json"}
     if conf.get("ntfy", "token_file", fallback=""):
         with open(conf.get("ntfy", "token_file")) as fh:
             headers["Authorization"] = "Bearer " + fh.read().strip()
     body = {"topic": conf.get("ntfy", "topic"), "title": title, "message": message, "priority": priority}
     try:
-        http(url, method="POST", headers=headers, body=json.dumps(body).encode())
+        http(url, method="POST", headers=headers, body=json.dumps(body, ensure_ascii=False).encode())
     except (OSError, ValueError) as e:
         raise Fail(f"ntfy: {clean(e, 120)}") from e
 
@@ -405,16 +455,19 @@ def reader(conf):
 def cmd_alerts(conf, _args):
     """Rules only: works with the GPU, the AI VM and the model all down."""
     old = read_state(conf, "alerts.json", {})
+    # Blind is not healthy: keep earlier alerts open instead of "resolving" them.
     try:
-        found, _ = evaluate(collect(reader(conf), conf), conf)
+        data = collect(reader(conf), conf, quick=True)
+        found, _ = evaluate(data, conf)
         crit = {f["key"]: f["text"] for f in found if f["sev"] == "crit"}
-    except Fail as e:
-        # Blind is not healthy: keep earlier alerts open instead of "resolving" them.
-        crit = {**old, "api": f"aiops cannot read the cluster: {e}"}
+        crit = {**{k: t for k, t in old.items() if k.startswith(tuple(data["hidden"]))}, **crit}
+    except Exception as e:  # pylint: disable=broad-except  # also a bug in here must be heard
+        crit = {**old, "api": f"aiops cannot read the cluster: {clean(e) or type(e).__name__}"}
     new = [t for k, t in crit.items() if k not in old]
     gone = [t for k, t in old.items() if k not in crit]
     if new:
         notify(conf, f"Cluster: {len(new)} new critical", "\n".join("- " + t for t in new), 5)
+        write_file(state_path(conf, "alerts.json"), json.dumps({**old, **crit}))
     if gone:
         notify(conf, f"Cluster: {len(gone)} resolved", "\n".join("- " + t for t in gone), 3)
     write_file(state_path(conf, "alerts.json"), json.dumps(crit))  # only after a successful send
@@ -444,35 +497,39 @@ def cmd_report(conf, _args):
     proposals = [{"id": proposal_id(a, day), "action": a, "created": time.time()}
                  for a in (answer or {}).get("proposals", [])]
     count = {s: sum(f["sev"] == s for f in found) for s in SEV}
-    lines = [f"# Cluster report {day}", "",
+    facts = [f"# Cluster report {day}", "",
              f"{count['crit']} critical, {count['warn']} warnings, {count['info']} info. "
              f"New: {len(changes['new'])}, resolved: {len(changes['resolved'])}.", "",
              "## Findings (checked by code)", ""]
-    lines += [f"- {f['id']} **{f['sev']}** {f['text']}" for f in found] or ["- nothing to report"]
+    facts += [f"- {f['id']} **{f['sev']}** {f['text']}" for f in found] or ["- nothing to report"]
+    analysis, todo = [], []
     if answer:
-        lines += ["", "## Analysis (written by the local model, may be wrong)", "", answer["summary"], "",
-                  f"Likely cause: {answer['likely_cause']}", "",
-                  f"Based on: {', '.join(answer['evidence']) or 'nothing cited'}"]
+        analysis = ["", "## Analysis (written by the local model, may be wrong)", "", answer["summary"], "",
+                    f"Likely cause: {answer['likely_cause']}", "",
+                    f"Based on: {', '.join(answer['evidence']) or 'nothing cited'}"]
     elif trouble:
-        lines += ["", f"No analysis today: {trouble}. The findings above do not depend on the model."]
+        analysis = ["", f"No analysis today: {trouble}. The findings above do not depend on the model."]
     if proposals:
-        lines += ["", "## Proposed actions (nothing has been run)", ""]
-        lines += [f"- `{p['action']}` - to run it: `aiops approve {p['id']}`" for p in proposals]
-    text = "\n".join(lines) + "\n"
+        todo = ["", "## Proposed actions (nothing has been run)", ""]
+        todo += [f"- `{p['action']}` - to run it: `aiops approve {p['id']}`" for p in proposals]
+    facts, analysis, todo = ("".join(x + "\n" for x in part) for part in (facts, analysis, todo))
+    text = facts + analysis + todo
 
     os.makedirs(state_path(conf, "reports"), exist_ok=True)
     write_file(state_path(conf, f"reports/{day}.md"), text)
     write_file(state_path(conf, "proposals.json"), json.dumps(proposals))
     write_file(state_path(conf, "findings.json"), json.dumps(current))
     print(text)
-    notify(conf, f"Cluster report: {count['crit']} critical, {count['warn']} warnings", text,
+    notify(conf, f"Cluster report: {count['crit']} critical, {count['warn']} warnings",
+           # Each part has its own limit, so a long analysis cannot push out the rest.
+           fit(facts, 2100) + fit(analysis, 1300) + todo,
            4 if count["crit"] else 3)
 
 
 def cmd_list(conf, _args):
     items = read_state(conf, "proposals.json", [])
     for p in items:
-        print(f"{p['id']}  {p['action']}  {(time.time() - p['created']) / 3600:.0f}h old")
+        print(f"{clean(p['id'], 20)}  {clean(p['action'], 40)}  {(time.time() - p['created']) / 3600:.0f}h old")
     if not items:
         print("no open proposals")
 
@@ -491,7 +548,7 @@ def cmd_check(conf, _args):
     def cluster():
         data = collect(reader(conf), conf)
         if data["errors"]:
-            raise Fail("; ".join(data["errors"]))
+            raise Fail("; ".join(data["errors"].values()))
         if not data["nodes"] or not data["resources"]:
             raise Fail("the token works but sees nothing - it needs PVEAuditor on / for user AND token")
         found, actions = evaluate(data, conf)
@@ -515,7 +572,16 @@ def cmd_approve(conf, args):
     if not token_file or not os.path.exists(token_file):
         raise Fail("actions are disabled (no action token installed) - docs/17, phase 2")
     log_file = conf.get("actions", "log_file", fallback="/var/log/aiops-actions.jsonl")
+    # Locked until the end, so two approvals at once cannot both pass the limits.
+    with os.fdopen(os.open(log_file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+") as log:
+        try:
+            fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise Fail("another approval is open; finish that one first") from e
+        approve(conf, args, token_file, log)
 
+
+def approve(conf, args, token_file, log):
     # proposals.json is written by the unprivileged service, so treat it as a
     # hint only: the action must also be valid according to live rules.
     item = next((p for p in read_state(conf, "proposals.json", []) if p.get("id") == args.id), None)
@@ -529,10 +595,8 @@ def cmd_approve(conf, args):
         raise Fail("the proposal is older than 24 hours; wait for the next report")
     kind, vmid = match.group(1), int(match.group(2))
 
-    done = []
-    if os.path.exists(log_file):
-        with open(log_file) as fh:
-            done = [json.loads(x) for x in fh if x.strip()]
+    log.seek(0)
+    done = [json.loads(x) for x in log if x.strip()]
     recent = [d for d in done if time.time() - d["time"] < 86400]
     if len(recent) >= conf.getint("actions", "max_per_day", fallback=3):
         raise Fail("daily action limit reached")
@@ -556,11 +620,12 @@ def cmd_approve(conf, args):
     print(f"Call   : POST {path} {params or ''}")
     if input("Type the guest number to run it: ").strip() != str(vmid):
         raise Fail("not confirmed, nothing was run")
+    if time.time() - data["now"] > 300:
+        raise Fail("you took more than 5 minutes, the check is out of date; nothing was run")
     entry = {"time": time.time(), "action": action, "node": node, "by": os.environ.get("SUDO_USER", "root")}
     # Log first: a crash after the call must not leave an unrecorded action.
-    fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as fh:
-        fh.write(json.dumps(entry) + "\n")
+    log.write(json.dumps(entry) + "\n")
+    log.flush()
     with open(token_file) as fh:
         upid = PVE(conf, fh.read()).post(path, params)
     print(f"Started: {upid}\nFollow it in the Proxmox task log.")

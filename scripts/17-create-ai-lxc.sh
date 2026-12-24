@@ -17,7 +17,10 @@ require_pve
 [[ "$AI_PROFILE" == cpu ]] || die "AI_PROFILE=${AI_PROFILE} needs the VM: 16-create-ai-vm.sh"
 [[ -z "$(guest_conf "$AI_VMID")" ]] || die "the AI VM (${AI_VMID}) exists and uses the same IP. Remove it first, or keep using it"
 
-if should_create "$AI_LXC_ID" "$AI_NAME"; then
+# A container whose installation failed can simply continue.
+if [[ "$(guest_node "$AI_LXC_ID")" == "$(hostname)" ]]; then
+    log "The container exists: installing or updating its software"
+elif should_create "$AI_LXC_ID" "$AI_NAME"; then
     require_ceph_pool "$VM_POOL"
     tmpl="$(lxc_template)"
     keys="$(guest_keyfile)"
@@ -29,17 +32,17 @@ if should_create "$AI_LXC_ID" "$AI_NAME"; then
         --nameserver "$LAN_DNS" --searchdomain "$DOMAIN" --ssh-public-keys "$keys" \
         --timezone "$TIMEZONE" --onboot 1 --tags provisioning
     rm -f "$keys"
-elif [[ "$(guest_node "$AI_LXC_ID")" != "$(hostname)" ]]; then
+else
     exit 0
 fi
 
 lxc_start_wait "$AI_LXC_ID"
 log "Installing the software (Open WebUI is large, allow several minutes)"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-sed "s|@DOMAIN@|${DOMAIN}|g" "${SCRIPT_DIR}/core/provision-ai-lxc.sh" > "$work/provision.sh"
+sed -e "s|@DOMAIN@|${DOMAIN}|g" -e "s|@AI_IP@|${AI_LXC_IP}|g" "${SCRIPT_DIR}/core/provision-ai-lxc.sh" > "$work/provision.sh"
 tar -C "${REPO_DIR}/ai" -cf "$work/ai.tar" models.tsv fetch-models.sh presets/cpu.ini
 pct push "$AI_LXC_ID" "$work/provision.sh" /root/provision.sh
 pct push "$AI_LXC_ID" "$work/ai.tar" /root/ai.tar
 pct exec "$AI_LXC_ID" -- bash /root/provision.sh
-if pct config "$AI_LXC_ID" | grep -q '^tags:.*provisioning'; then pct set "$AI_LXC_ID" --delete tags; fi
+if grep -q '^tags:.*provisioning' <<<"$(pct config "$AI_LXC_ID")"; then pct set "$AI_LXC_ID" --delete tags; fi
 log "AI server ready: http://chat.${DOMAIN} - create your account first, it becomes the admin (docs/16)"

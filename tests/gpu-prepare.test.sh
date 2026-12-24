@@ -18,6 +18,11 @@ check "yes reserves the card" run y
 check "and prints the next script" said '16-create-ai-vm.sh'
 check "with the card's ID" grep -q 'ids=10de:1b38$' $M
 check "re-run is fine" run y
+rm $M; touch $G/14/devices/0000:00:01.1
+mv /tmp/stubs/lspci /tmp/lspci.real
+printf '#!/bin/bash\n[[ "$*" == *00:01.1* ]] && { echo "00:01.1 0600: 1022:1632"; exit; }\nexec bash /tmp/lspci.real "$@"\n' > /tmp/stubs/lspci; chmod +x /tmp/stubs/lspci
+check "the dummy host bridge of a Ryzen CPU in the group is no obstacle" run y
+check "the card is reserved" test -e $M
 rm $M; export FAKE_GPU=two; touch $G/14/devices/0000:01:00.0
 refute "another device in the group: stops" bash -c 'echo y | bash 26-prepare-gpu-passthrough.sh 0a:00'
 refute "and writes nothing" test -e $M

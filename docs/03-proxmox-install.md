@@ -1,7 +1,8 @@
 # 03 — Installing Proxmox VE (full parameter reference)
 
-Do this on each of the three nodes. Current target: **Proxmox VE 9.x**
-(Debian 13 based); everything here also works on 8.x. The terse
+Do this on each of the three nodes. You need **Proxmox VE 9**
+(Debian 13 based): the mesh fabric (docs/02) and the HA rules of
+`20-enable-ha.sh` do not exist in version 8. The terse
 copy-paste track lives in `RUNBOOK.md` Phase 2 — this page explains
 every parameter and the non-default paths.
 
@@ -37,7 +38,7 @@ Enter setup (usually `Del`/`F2` at power-on):
   (`lsblk -o NAME,SIZE,MODEL,SERIAL` from any live USB, or the sticker).
 - **Management NIC**: the 1 GbE port. Easiest trick: **plug in only
   the LAN cable** during installation — the installer preselects the
-  interface that has link. The 10 GbE ports stay empty until Phase 4.
+  interface that gets an address from the router. The 10 GbE ports stay empty until Phase 4.
 
 ## Installer, screen by screen
 
@@ -59,7 +60,7 @@ design gives to Ceph; `xfs` is fine but has no advantage here; `btrfs`
 is still marked technology preview. Single OS disk + guests on Ceph =
 plain ext4 on LVM.
 
-**Options → Advanced (LVM)** — what each knob means, and our values:
+The size fields in the same *Options* window, and our values:
 
 | Parameter | Meaning | Our value |
 |-----------|---------|-----------|
@@ -79,13 +80,13 @@ delete the `local-lvm` storage entry in the UI to avoid a permanently
 
 | Parameter | Value |
 |-----------|-------|
-| Country | yours — seeds the apt mirror choice |
-| Time zone | **your real zone** (`Europe/Madrid`). Ceph monitors reject peers with clock skew; starting from the right zone matters |
+| Country | yours — narrows down the time zones |
+| Time zone | **your real zone** (`Europe/Madrid`), the same on all nodes, so that logs and backup times read right |
 | Keyboard | yours |
 
 ### 4. Administration Password + Email
 
-- **Password**: root password, same on all three nodes (cluster join
+- **Password**: root password, at least 8 characters, same on all three nodes (cluster join
   asks for it; also your web UI login). Store it in your password
   manager *now*.
 - **Email**: target for local alerts (SMART, backups). `root@home.lan`
@@ -98,12 +99,15 @@ The only screen that differs between nodes:
 
 | Parameter | node1 | node2 | node3 |
 |-----------|-------|-------|-------|
-| Management interface | the 1 GbE NIC (the one with link) | 〃 | 〃 |
+| Management interface | the 1 GbE NIC (a green dot marks a port with a cable) | 〃 | 〃 |
 | Hostname (FQDN) | `node1.home.lan` | `node2.home.lan` | `node3.home.lan` |
 | IP Address (CIDR) | `10.0.0.11/24` | `10.0.0.12/24` | `10.0.0.13/24` |
 | Gateway | `10.0.0.254` | `10.0.0.254` | `10.0.0.254` |
 | DNS Server | `10.0.0.254` | `10.0.0.254` | `10.0.0.254` |
 
+- *Advanced Options* can stay as it is. It names the ports `nic0`, `nic1`, …
+  and ties each name to its card, so names do not change when you add a card
+  later.
 - The part before the first dot of the FQDN becomes the **node name**
   — permanent for practical purposes, so get it right here.
 - DNS points at the **router** during the build; AdGuard (10.0.0.5/.9)

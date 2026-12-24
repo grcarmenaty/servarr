@@ -9,7 +9,7 @@ printf '#!/bin/sh\necho "fetch $*" >> $CALLS\n' > fetch-models.sh
 site() { printf 'DOMAIN=home.lan\nTIMEZONE=Europe/Madrid\nAI_PROFILE=%s\n' "$1" > site.env; }
 for c in docker timedatectl cloud-init nvidia-ctk mountpoint blkid usermod; do ln -sf _record /tmp/stubs/$c; done
 printf '#!/bin/sh\n[ -e /tmp/driver-works ] && echo "Tesla P40, 24576 MiB, 580"\n' > /tmp/stubs/nvidia-smi
-chmod +x /tmp/stubs/*; touch /etc/fstab; ln -s /dev/loop0 /tmp/disk; mknod /tmp/blk b 7 99 2>/dev/null
+chmod +x /tmp/stubs/*; touch /etc/fstab; mknod /tmp/blk b 7 99 2>/dev/null
 export SUDO_USER=cloud OUT_blkid=uuid1 DATA_DISK=/tmp/blk
 boot() { bash bootstrap.sh; }
 
@@ -20,6 +20,12 @@ check "three keys for three clients" test "$(sort -u secrets/llama_keys | grep -
 check "keys are private" test "$(stat -c %a secrets/llama_keys)" = 600
 check "fetches the model" called 'fetch local-main'
 k="$(cat secrets/llama_keys)"
+sum() { grep '^LLAMA_CONFIG_SUM=' .env; }
+s1="$(sum)"; boot >/dev/null 2>&1
+check "same preset, same checksum: the model server keeps running" test "$(sum)" = "$s1"
+echo '; edited' >> presets/cpu.ini; boot >/dev/null 2>&1
+check "an edited preset changes it, so compose restarts the server" test "$(sum)" != "$s1"
+check "compose uses the checksum" grep -q 'LLAMA_CONFIG_SUM' docker-compose.yml
 
 site p40
 refute "p40 without a card stops" boot
@@ -37,5 +43,6 @@ touch /tmp/driver-works
 check "driver works: finishes" boot
 check "GPU overlay is on for every compose command" grep -qx COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml .env
 check "power limit service" grep -q 'nvidia-smi -pl 150' /etc/systemd/system/gpu-power-limit.service
+check "the limit survives a restart of the model server" grep -q 'nvidia-smi -pm 1' /etc/systemd/system/gpu-power-limit.service
 check "same keys as before" test "$(cat secrets/llama_keys)" = "$k"
 finish

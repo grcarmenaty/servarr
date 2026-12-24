@@ -79,11 +79,13 @@ chown -R wyoming:wyoming /mnt/models/whisper /mnt/models/piper
 
 (umask 077; cat > "$APP/open-webui.env" <<EOF
 DATA_DIR=$APP/open-webui/data
+HF_HOME=$APP/open-webui/data/cache/embedding/models
 ENABLE_OLLAMA_API=false
 OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1
 OPENAI_API_KEY=$(sed -n 's/^LLAMA_KEY_WEBUI=//p' "$APP/.env")
 WEBUI_SECRET_KEY=$(sed -n 's/^WEBUI_SECRET_KEY=//p' "$APP/.env")
 WEBUI_URL=http://chat.@DOMAIN@
+CORS_ALLOW_ORIGIN=http://chat.@DOMAIN@;http://@AI_IP@:3000
 ENABLE_SIGNUP=true
 DEFAULT_USER_ROLE=pending
 ENABLE_API_KEYS=true

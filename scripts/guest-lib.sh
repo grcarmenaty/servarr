@@ -17,8 +17,11 @@ readonly REBOOT_NEEDED=75
 guest_init() {
     [[ $EUID -eq 0 ]] || die "run with sudo"
     [[ -f site.env ]] || die "site.env is missing — deploy from a node: scripts/deploy-guest.sh"
-    # shellcheck source=/dev/null
-    source ./site.env
+    # Read as text, not as shell code: a password may contain $, & or spaces.
+    local line
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]]; then printf -v "${line%%=*}" '%s' "${line#*=}"; fi
+    done < site.env
     LOGIN_USER="${SUDO_USER:-}"
     [[ -n "$LOGIN_USER" && "$LOGIN_USER" != root ]] || die "run through sudo from the login user, not as root"
     # First boot runs a package upgrade that holds the apt lock.
@@ -63,10 +66,17 @@ setup_data_disk() {
     fi
     uuid="$(blkid -s UUID -o value "$disk")"
     mkdir -p "$mount"
-    if ! grep -q "$uuid" /etc/fstab; then
-        echo "UUID=${uuid} ${mount} xfs defaults,noatime 0 2" >> /etc/fstab
-        systemctl daemon-reload
+    # nofail: some data disks are not in the backup. A restored VM must boot
+    # without its disk, so that you can log in and give it a new one. Docker
+    # then waits, instead of filling the system disk.
+    local line="UUID=${uuid} ${mount} xfs defaults,noatime,nofail 0 2"
+    if ! grep -qxF "$line" /etc/fstab; then
+        sed -i "\\|[[:space:]]${mount}[[:space:]]|d" /etc/fstab
+        echo "$line" >> /etc/fstab
     fi
+    mkdir -p /etc/systemd/system/docker.service.d
+    printf '[Unit]\nRequiresMountsFor=%s\n' "$mount" > /etc/systemd/system/docker.service.d/data-disk.conf
+    systemctl daemon-reload
     mountpoint -q "$mount" || mount "$mount"
 }
 

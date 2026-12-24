@@ -20,7 +20,8 @@ forty services on top.
 | AI | a private assistant and voice on your own hardware, ready for a Tesla P40 |
 | Upkeep | alerts, a daily report by the local AI with fixes you approve, monitoring, backups |
 
-If one machine fails, its services start again on the other two.
+If one machine fails, its services start again on the other two. The AI server and
+Wazuh wait for their machine to return, unless you add memory (docs/06).
 
 ```
                   router 10.0.0.254
@@ -62,6 +63,7 @@ If one machine fails, its services start again on the other two.
 ## Before you change something
 
 ```bash
-bash scripts/validate-repo.sh    # seconds: syntax, ports, addresses, memory, disk space
+bash scripts/validate-repo.sh    # seconds: syntax, ports, addresses, memory, disk space.
+                                 # Needs git, python3-yaml and bash 4 or newer (not macOS's)
 bash tests/run.sh                # a minute or two, needs Docker: runs the scripts
 ```

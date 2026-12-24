@@ -124,7 +124,7 @@ A node that keeps rebooting may just be alone.
    to repair a config. It does **not** bring back the storage, and it is dangerous
    if the other nodes are still running somewhere. It resets on reboot.
 3. If two nodes are lost for good, install new ones and restore the guests from the
-   off-cluster backup (docs/09).
+   off-cluster backup (RUNBOOK Phase 11).
 
 ## `ceph -s` shows PGs `inactive` / I/O frozen
 

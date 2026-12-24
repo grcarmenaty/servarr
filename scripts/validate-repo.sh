@@ -9,14 +9,19 @@
 # (normally, and after losing any one node) and on disk.
 
 set -uo pipefail
+(( BASH_VERSINFO[0] >= 4 )) || { echo "This needs bash 4 or newer. On a Mac, run it on a node instead."; exit 1; }
 cd "$(dirname "$0")/.." || exit 1
 fail=0
 bad() { echo -e "  \e[1;31mFAIL\e[0m $*"; fail=1; }
 ok()  { echo -e "  \e[1;32mok\e[0m   $*"; }
 
 echo "== shell"
-mapfile -t sh < <(git ls-files -co --exclude-standard | grep -E '\.sh$|/wg-add-peer$' | while read -r f; do [[ -f "$f" ]] && echo "$f"; done)
-n=0; for f in "${sh[@]}"; do bash -n "$f" || { bad "syntax: $f"; n=1; }; done
+files() { # on a node there is no git
+    if git rev-parse --git-dir >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f | sed 's|^\./||'; fi
+}
+mapfile -t sh < <(files | grep -E '\.sh$|/wg-add-peer$' | while read -r f; do [[ -f "$f" ]] && echo "$f"; done)
+n=0; [[ ${#sh[@]} -gt 0 ]] || { bad "found no scripts to check"; n=1; }
+for f in "${sh[@]}"; do bash -n "$f" || { bad "syntax: $f"; n=1; }; done
 [[ $n -eq 0 ]] && ok "${#sh[@]} scripts parse"
 if command -v shellcheck >/dev/null; then
     if shellcheck -x -S warning "${sh[@]}"; then ok "shellcheck"; else bad "shellcheck (above)"; fi
@@ -52,11 +57,17 @@ while read -r t; do
 done < <(grep -rohE '@[A-Z0-9_]+@' scripts/core aiops 2>/dev/null | grep -vx '@TOKENS@' | sort -u)
 [[ $n -eq 0 ]] && ok "every @TOKEN@ is filled in by a script"
 
-echo "== cluster plan (cluster.env)"
+echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
+plan="$(mktemp -d)"; trap 'rm -rf "$plan"' EXIT
 for profile in cpu gtx960 p40; do
     ( set -e
+      for f in cluster.env cluster.local.env; do
+          if [[ -f "scripts/$f" ]]; then sed "s/^AI_PROFILE=.*/AI_PROFILE=${profile}/" "scripts/$f" > "$plan/$f"; fi
+      done
       # shellcheck source=/dev/null
-      source <(sed "s/^AI_PROFILE=.*/AI_PROFILE=${profile}/" scripts/cluster.env)
+      source "$plan/cluster.env"
+      # shellcheck source=/dev/null
+      if [[ -f "$plan/cluster.local.env" ]]; then source "$plan/cluster.local.env"; fi
       echo "nodes ${NODE_NAMES[*]}"; echo "osd ${OSD_MEMORY_TARGET:-4294967296}"
       g() { echo "guest $1 $2 $3 $4 ${GUEST_NODE[$1]:-NONE} $5"; }   # id name ip mem node disks
       for i in "${!CORE_LXC_NAMES[@]}"; do g "${CORE_LXC_IDS[$i]}" "${CORE_LXC_NAMES[$i]}" "${CORE_LXC_IPS[$i]}" "${CORE_LXC_MEM[$i]}" "$CORE_LXC_DISK_GB"; done
@@ -69,7 +80,9 @@ for profile in cpu gtx960 p40; do
       g "$WAZUH_VMID" wazuh "$WAZUH_IP" "$WAZUH_MEMORY_MB" $((WAZUH_ROOT_GB + WAZUH_DATA_GB))
       g "$AI_VMID" ai "$AI_IP" "$AI_MEMORY_MB" $((AI_ROOT_GB + AI_DATA_GB))
       for i in "${!NODE_IPS[@]}"; do echo "ip ${NODE_NAMES[$i]} ${NODE_IPS[$i]}"; done
-      echo "optout $([[ $HA_ENROLL_WAZUH == yes ]] || echo "$WAZUH_VMID") $AI_VMID"
+      out=(); if [[ "$HA_ENROLL_WAZUH" != yes ]]; then out+=("$WAZUH_VMID"); fi
+      if [[ "$HA_ENROLL_AI" != yes || "$AI_PROFILE" != cpu ]]; then out+=("$AI_VMID"); fi   # a card pins the VM
+      echo "optout ${out[*]}"
     ) | python3 -c '
 import sys
 P = sys.argv[1]; pinned = {"p40", "gtx960"}

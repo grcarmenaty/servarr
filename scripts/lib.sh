@@ -102,7 +102,7 @@ fetch_image() { # fetch_image <url> → local path
     if [[ ! -f "$img" ]]; then
         log "Downloading $(basename "$1")" >&2
         mkdir -p "$(dirname "$img")"
-        wget -q --show-progress -O "${img}.part" "$1"
+        wget -q --show-progress -O "${img}.part" "$1" || die "download failed: $1"     # -q hides the reason
         mv "${img}.part" "$img"
     fi
     echo "$img"

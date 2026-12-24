@@ -20,7 +20,7 @@ fi
 if [[ ! -f .env ]]; then
     # Prepared elsewhere and moved into place last: a .env here is complete.
     curl -fsSL -o "$tmp/.env" "$RELEASE/example.env"
-    ( cd "$tmp"
+    ( cd "$tmp" || exit 1
       env_set UPLOAD_LOCATION /mnt/photos/library
       env_set DB_PASSWORD "$(rand 32)" )
     install -m 600 -o "$LOGIN_USER" -g "$LOGIN_USER" "$tmp/.env" .env

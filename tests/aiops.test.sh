@@ -53,6 +53,11 @@ check "rights only on listed guests" called 'acl modify /vms/101 --tokens aiops-
 refute "never on everything" called 'acl modify (/|/vms) --(users|tokens) aiops-exec'
 refute "never on cloud-data" called 'acl modify /vms/202'
 check "action token stored" test -s $C/etc/aiops/executor.token
+refute "no rights on storage that it does not need" called 'role add AiopsBackup.*Audit'
+sed -i 's/^AIOPS_ALLOWED_GUESTS=.*/AIOPS_ALLOWED_GUESTS="104"/' cluster.env; : > "$CALLS"
+check "shorter guest list" bash -c 'echo y | bash 18-create-aiops-lxc.sh --enable-actions'
+check "old rights are dropped before new ones" bash -c "grep -E 'user delete aiops-exec|acl modify /vms' $CALLS | head -1 | grep -q 'user delete'"
+refute "removed guest gets none" called 'acl modify /vms/101'
 check "phase 2 off again" bash 18-create-aiops-lxc.sh --disable-actions
 refute "action token gone" test -e $C/etc/aiops/executor.token
 check "account gone" called 'user delete aiops-exec@pve'
@@ -63,4 +68,9 @@ check "and says what is missing" said 'no key from the AI server'
 refute "bad argument" bash 18-create-aiops-lxc.sh --yolo
 check "uses the amd64 template" called 'pct create 109 local:vztmpl/debian-13-standard_13.1-2_amd64'
 check "installs where pct exec finds it" grep -q '/usr/bin/aiops$' /repo/scripts/core/provision-aiops.sh
+
+echo 'tags: provisioning' >> /etc/pve/nodes/node1/lxc/109.conf; : > "$CALLS"
+check "a half-finished set-up continues" bash 18-create-aiops-lxc.sh
+refute "without a second container" called 'pct create'
+refute "and is marked finished" grep -q provisioning /etc/pve/nodes/node1/lxc/109.conf
 finish

@@ -17,7 +17,10 @@ MODE="${1:-}"
 [[ $# -le 1 && "$MODE" =~ ^(|--enable-actions|--disable-actions)$ ]] || die "usage: $0 [--enable-actions|--disable-actions]"
 
 ID="$AIOPS_LXC_ID"
-if should_create "$ID" aiops; then
+# A container whose set-up failed can simply continue.
+if [[ "$(guest_node "$ID")" == "$(hostname)" ]]; then
+    log "The container exists: updating its program and settings"
+elif should_create "$ID" aiops; then
     require_ceph_pool "$VM_POOL"
     tmpl="$(lxc_template)"; keys="$(guest_keyfile)"
     pct create "$ID" "$tmpl" --hostname aiops --unprivileged 1 --features nesting=1 --ostype debian \
@@ -26,7 +29,7 @@ if should_create "$ID" aiops; then
         --nameserver "$LAN_DNS" --searchdomain "$DOMAIN" --ssh-public-keys "$keys" \
         --timezone "$TIMEZONE" --onboot 1 --tags provisioning
     rm -f "$keys"
-elif [[ "$(guest_node "$ID")" != "$(hostname)" ]]; then
+else
     exit 0
 fi
 lxc_start_wait "$ID"
@@ -109,11 +112,17 @@ fi
 # ── phase 2: a second account that only root in the container can use ────
 if [[ "$MODE" == --enable-actions ]]; then
     warn "This lets a person start, restart or back up guests ${AIOPS_ALLOWED_GUESTS} with 'aiops approve'."
+    warn "The key it stores in LXC ${ID} could also delete or restore the backups of those guests (docs/17)."
     confirm "Enable approved actions?" || die "not enabled"
+    # Deleting the user also drops its token and all its rights, so a guest taken
+    # off the list really loses them.
+    pveum user delete aiops-exec@pve 2>/dev/null || true
     pve_user aiops-exec@pve "Maintenance agent, approved actions only (docs/17)"
     role() { pveum role add "$1" --privs "$2" 2>/dev/null || pveum role modify "$1" --privs "$2"; }
     role AiopsGuest "VM.Audit VM.PowerMgmt VM.Backup"
-    role AiopsBackup "Datastore.Audit Datastore.AllocateSpace"
+    # Proxmox has no "may only create": these two together also allow deleting
+    # and restoring the backups of the listed guests (docs/17).
+    role AiopsBackup "Datastore.AllocateSpace"
     new_token aiops-exec@pve approve "$work/exec"
     paths=(); for g in $AIOPS_ALLOWED_GUESTS; do paths+=("/vms/$g AiopsGuest"); done
     if [[ -n "$BACKUP_STORAGE" ]]; then paths+=("/storage/$BACKUP_STORAGE AiopsBackup"); fi
@@ -129,7 +138,7 @@ elif [[ "$MODE" == --disable-actions ]]; then
 fi
 
 in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer
-if pct config "$ID" | grep -q '^tags:.*provisioning'; then pct set "$ID" --delete tags; fi
+if grep -q '^tags:.*provisioning' <<<"$(pct config "$ID")"; then pct set "$ID" --delete tags; fi
 log "Self-test (each line should say ok):"
 in_ct runuser -u aiops -- aiops check || warn "something above is not ready yet; the read-only alerts run anyway"
 log "First report now:  pct exec $ID -- systemctl start aiops-report"

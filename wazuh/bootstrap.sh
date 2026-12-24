@@ -26,7 +26,7 @@ elif ! grep -q "wazuh-manager:${WAZUH_VERSION}\$" wazuh-docker/single-node/docke
     warn "cluster.env asks for Wazuh ${WAZUH_VERSION}, but another version is deployed. Upgrade it by hand: docs/14-wazuh-siem.md"
 fi
 
-cd wazuh-docker/single-node
+cd wazuh-docker/single-node || exit 1
 certs=config/wazuh_indexer_ssl_certs
 if [[ ! -f $certs/root-ca-manager.key ]]; then     # the last file the generator writes
     log "Generating indexer certificates"

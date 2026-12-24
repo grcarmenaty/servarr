@@ -60,6 +60,6 @@ Change it in `GUEST_NODE`. Keep cloud1/cloud2 and adguard/adguard2 apart.
 |---------|--------|
 | one disk | nothing noticeable; Ceph rebuilds |
 | one node | its guests restart elsewhere in a few minutes; DNS and one Nextcloud server keep running (docs/06) |
-| the node with the P40 | the AI is gone until it returns. Alerts still work |
+| node3 | Wazuh and the AI server are gone until it returns: they are not in HA (`HA_ENROLL_*`), and with the P40 the AI cannot be. Alerts still work |
 | two nodes | everything stops until one is back |
 | fire, theft, a wrong command | only a backup outside the cluster helps (docs/09) |

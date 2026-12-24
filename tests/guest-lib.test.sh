@@ -25,8 +25,23 @@ check "updates the site value" grep -qx 'IP=10.0.0.10' .env
 check "no key twice" bash -c '! cut -d= -f1 .env | grep -E "^[A-Z]" | sort | uniq -d | grep .'
 check "still owned by the login user" test "$(stat -c '%U %a' .env)" = "media 600"
 
+cp site.env /tmp/site.ok; printf 'TIMEZONE=UTC\nPW=Tom&Jerry $HOME `id` x\n' > site.env
+for c in timedatectl cloud-init systemctl; do ln -sf _record /tmp/stubs/$c; done
+check "a password in site.env is text, not shell code" bash -c 'source ./guest-lib.sh; SUDO_USER=media guest_init; env_init; [[ "$PW" == "Tom&Jerry \$HOME \`id\` x" && $TIMEZONE == UTC ]] && grep -qxF "PW=$PW" .env'
+cp /tmp/site.ok site.env
 refute "refuses to run without sudo from a user" in_lib 'SUDO_USER= guest_init'
 refute "refuses without site.env" bash -c 'mv site.env x; source ./guest-lib.sh; guest_init; r=$?; mv x site.env; exit $r'
 mv x site.env 2>/dev/null
 refute "missing data disk stops" in_lib 'DATA_DISK=/dev/nope setup_data_disk /mnt/x'
+
+# A fake disk: blkid knows its filesystem, so nothing is formatted.
+mknod /tmp/disk1 b 7 99 && ln -sf _record /tmp/stubs/mount && printf '#!/bin/sh\nexit 1\n' > /tmp/stubs/mountpoint
+printf '#!/bin/sh\ncase "$*" in *UUID*) echo "$FAKE_UUID";; esac\n' > /tmp/stubs/blkid; chmod +x /tmp/stubs/*
+echo 'UUID=old /mnt/data xfs defaults,noatime 0 2' >> /etc/fstab; echo 'UUID=other /mnt/data2 xfs defaults 0 2' >> /etc/fstab
+export FAKE_UUID=new DATA_DISK=/tmp/disk1
+check "data disk is mounted" in_lib 'setup_data_disk /mnt/data; setup_data_disk /mnt/data'
+check "the VM boots even without it" grep -qx 'UUID=new /mnt/data xfs defaults,noatime,nofail 0 2' /etc/fstab
+check "a replaced disk replaces its line, once" test "$(grep -c ' /mnt/data ' /etc/fstab)" -eq 1
+check "other mounts are left alone" grep -q ' /mnt/data2 ' /etc/fstab
+check "Docker waits for the disk" grep -qx 'RequiresMountsFor=/mnt/data' /etc/systemd/system/docker.service.d/data-disk.conf
 finish

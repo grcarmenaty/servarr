@@ -56,6 +56,8 @@ After=multi-user.target
 
 [Service]
 Type=oneshot
+# Without persistence mode the limit is lost whenever the model server restarts.
+ExecStart=/usr/bin/nvidia-smi -pm 1
 ExecStart=/usr/bin/nvidia-smi -pl 150
 
 [Install]
@@ -82,6 +84,7 @@ for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS WEBUI_SECRET_KEY; do e
 install -d -m 700 secrets
 printf '%s\n' "$(env_get LLAMA_KEY_WEBUI)" "$(env_get LLAMA_KEY_AIOPS)" "$(env_get LLAMA_KEY_HASS)" > secrets/llama_keys
 chmod 600 secrets/llama_keys
+env_set LLAMA_CONFIG_SUM "$(cat "presets/${AI_PROFILE}.ini" secrets/llama_keys | sha256sum | cut -c1-16)"
 
 bash fetch-models.sh local-main
 log "Bootstrap done"

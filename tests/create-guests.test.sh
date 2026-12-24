@@ -30,6 +30,7 @@ check "the message says how to recover" said 'half-created'
 
 rm -f /etc/pve/nodes/node1/qemu-server/205.conf /var/lib/vz/template/cloud/*; : > "$CALLS"
 refute "a failed download is reported" env FAIL_ON=wget bash 14-create-photos-vm.sh
+check "with the address that failed" said 'download failed: https://cloud.debian.org'
 refute "no VM is made from it" called 'qm create'
 check "the next run downloads again" bash 14-create-photos-vm.sh
 refute "unknown arguments are refused" bash 10-create-servarr-vm.sh --ha

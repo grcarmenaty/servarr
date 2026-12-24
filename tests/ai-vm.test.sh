@@ -18,6 +18,17 @@ check "re-run changes nothing" on3 bash 16-create-ai-vm.sh
 check "and says so" said 'already matches'
 refute "the LXC variant refuses next to the VM" on3 bash 17-create-ai-lxc.sh
 
+sed -i 's/^memory: .*/memory: 8192/' $V; : > "$CALLS"
+check "resizing under HA" on3 env OUT_ha_manager=vm:207 bash -c 'echo y | bash 16-create-ai-vm.sh'
+check "takes the VM out of HA first, or the restart fails" bash -c "grep -A9 'ha-manager remove vm:207' $CALLS | grep -q 'qm shutdown 207'"
+: > "$CALLS"; on3 bash -c 'echo y | bash 16-create-ai-vm.sh' >/dev/null 2>&1
+refute "a VM outside HA is not removed from it" called 'ha-manager remove'
+
+echo 'AI_PROFILE=gtx960; AI_CORES=5' > cluster.local.env
+check "a profile set in cluster.local.env also moves the VM" bash -c '. ./lib.sh; [[ "$AI_NODE ${GUEST_NODE[207]} $AI_MEMORY_MB" == "node2 node2 8192" ]]'
+check "and other values there still win" bash -c '. ./lib.sh; [[ $AI_CORES == 5 ]]'
+rm cluster.local.env
+
 profile p40
 refute "no card in node3: stops" on3 bash 16-create-ai-vm.sh
 check "and names the setting" said 'P40_NODE'
@@ -44,4 +55,20 @@ export FAKE_GPU=two
 refute "two cards: refuses to guess" on3 bash 16-create-ai-vm.sh
 check "and asks for the address" said AI_GPU_PCI
 refute "the LXC variant refuses GPU profiles" on3 bash 17-create-ai-lxc.sh
+
+profile cpu; cp -L /tmp/stubs/pct /tmp/pct.real; rm /tmp/stubs/pct
+printf '#!/bin/bash\nif [[ $1 == push ]]; then cp "$3" /tmp/pushed-"${4##*/}"; fi\nexec -a pct bash /tmp/stubs/pct.real "$@"\n' > /tmp/stubs/pct
+sed 's/^me=.*/me=pct; echo "$FAKE_NODE pct $*" >> "$CALLS"/' /tmp/pct.real > /tmp/stubs/pct.real; chmod +x /tmp/stubs/pct*
+check "the LXC variant runs" on3 env OUT_pveam='x debian-13-standard_13.1-2_amd64.tar.zst' bash 17-create-ai-lxc.sh
+refute "no @TOKEN@ is left in what it installs" grep -E '@[A-Z_]+@' /tmp/pushed-provision.sh
+check "only the chat page itself may read chats" grep -q '^CORS_ALLOW_ORIGIN=http://chat.home.lan;http://10.0.0.27:3000$' /tmp/pushed-provision.sh
+check "the container exists" grep -q 'name: ai' /etc/pve/nodes/node3/lxc/108.conf
+refute "no unfinished marker is left" grep -q provisioning /etc/pve/nodes/node3/lxc/108.conf
+
+# continuing after a failed installation
+echo 'tags: provisioning' >> /etc/pve/nodes/node3/lxc/108.conf; : > "$CALLS"
+refute "a failed LXC installation is an error" on3 env FAIL_ON='pct exec 108 -- bash' bash 17-create-ai-lxc.sh
+check "the next run continues it" on3 bash 17-create-ai-lxc.sh
+refute "without creating a second container" called 'pct create'
+refute "and then it counts as finished" grep -q provisioning /etc/pve/nodes/node3/lxc/108.conf
 finish

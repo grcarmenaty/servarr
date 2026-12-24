@@ -12,7 +12,7 @@ in `docs/`; this page is only what to do.
 
 | Marker | Meaning |
 |--------|---------|
-| *your PC* | your computer, in a copy of this repo |
+| *your PC* | your computer, in a copy of this repo. Linux, macOS, or Windows with WSL (Phase 0) |
 | *each node* | repeat on node1, node2 and node3 |
 | *any node* | once, on whichever you are logged in to |
 
@@ -31,17 +31,24 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
 ## Phase 0: Prepare
 
 1. **Router**: keep 10.0.0.5–10.0.0.30 out of the DHCP pool. Turn UPnP off.
-2. **Settings**, on your PC:
+2. **Settings**, on your PC. On Windows, install WSL first (`wsl --install`) and clone
+   the repo *inside* it: Git for Windows changes the line ends, and then no script
+   runs on the nodes.
    - read through `scripts/cluster.env` and change what differs in your home;
    - copy `scripts/cluster.local.env.example` to `scripts/cluster.local.env` and fill
      in your SSH public key and your DDNS name (docs/09, WireGuard). This file is
-     private and ignored by git;
-   - run `bash scripts/validate-repo.sh`.
+     private and ignored by git. No key yet? `ssh-keygen -t ed25519` makes one; the
+     public half is `~/.ssh/id_ed25519.pub`;
+   - run `bash scripts/validate-repo.sh`. The bash of macOS is too old for it: on a Mac
+     run it on node1, right after Phase 3.
 3. **USB stick** with the [Proxmox VE installer](https://www.proxmox.com/en/downloads)
    (docs/03).
 4. **Label** in each machine: the system disk, the 1 GbE port, the two 10 GbE ports.
    If one of the 1 TB disks is an SSD, use it as the system disk.
-5. **An external backup target**: a second machine for Proxmox Backup Server, a NAS,
+5. **A monitor and keyboard** for the installation. A Ryzen without integrated graphics
+   shows no picture without a graphics card, so you may have to move one from node to
+   node.
+6. **An external backup target**: a second machine for Proxmox Backup Server, a NAS,
    or at least a USB disk. You need it in Phase 11, before you put real data in.
 
 **Checkpoint 0**: `validate-repo.sh` says ALL CHECKS PASSED.
@@ -78,7 +85,8 @@ options are explained in docs/03.
 
 ## Phase 3: Copy the repo and update
 
-*Your PC*, in the repo. Repeat this whenever you change something in it:
+*Your PC*, in the repo. It asks for each node's root password. Repeat this whenever
+you change something in the repo:
 
 ```bash
 for ip in 10.0.0.11 10.0.0.12 10.0.0.13; do
@@ -92,7 +100,7 @@ done
 cd /root/servarr/scripts && bash 01-post-install.sh
 ```
 
-Reboot each node afterwards if a new kernel was installed.
+Reboot each node afterwards: the update usually brings a new kernel.
 
 **Checkpoint 3**, *each node*: `apt update` shows no 401 error,
 `getent hosts node1 node2 node3` finds all three, `chronyc tracking` says *Normal*.
@@ -105,14 +113,12 @@ Reboot each node afterwards if a new kernel was installed.
    bash 00-ceph-mesh-network.sh ports
    ```
    Unplug one cable and run it again to see which port is which.
-3. Choose the variant now; docs/02 compares them. The plain mesh is simple, but one
-   dead cable can freeze all storage. The fabric survives that and is recommended.
-   Follow the steps in docs/02 for the one you choose. The plain mesh is, *each node*:
+3. *Each node*, set up the plain mesh. Phase 5 needs it, whatever you choose there:
    ```bash
    bash 00-ceph-mesh-network.sh <port X> <port Y>
    ```
 
-**Checkpoint 4**, *each node*, all pings answer (with the fabric: after Phase 5):
+**Checkpoint 4**, *each node*, all pings answer:
 
 ```bash
 for i in 11 12 13; do ping -c2 -M do -s 8972 10.10.10.$i; done
@@ -125,9 +131,14 @@ bash 02-create-cluster.sh create     # node1
 bash 02-create-cluster.sh join       # node2, and when that is done, node3
 ```
 
-If you chose the fabric, finish it now (docs/02), before Ceph.
+`join` asks you to confirm a fingerprint and for node1's root password.
 
-**Checkpoint 5**: `pvecm status` shows 3 nodes and `Quorate: Yes`.
+**Recommended, and only now, before Ceph**: turn the plain mesh into the fabric
+(docs/02, step 3). With the plain mesh one dead cable can freeze all storage; the
+fabric survives it.
+
+**Checkpoint 5**: `pvecm status` shows 3 nodes and `Quorate: Yes`. The pings of
+checkpoint 4 still answer.
 
 ## Phase 6: Ceph
 
@@ -170,8 +181,8 @@ about 24.6 TiB raw (the same as 27 TB).
 1. `bash 99-health-check.sh` passes on all nodes.
 2. Reboot node3. `ceph -s` on node1 shows a warning, `pvecm status` stays quorate.
 3. node3 comes back, and Ceph returns to `HEALTH_OK` by itself.
-4. If you built the fabric: unplug one mesh cable. All pings of checkpoint 4 still
-   answer. Plug it back in.
+4. If you built the fabric: unplug one mesh cable. After about 15 seconds all pings of
+   checkpoint 4 answer again. Plug it back in.
 
 **Checkpoint 8**: all of that happened.
 
@@ -203,6 +214,8 @@ bash deploy-guest.sh wazuh
 bash deploy-guest.sh ai
 ```
 
+The AI server runs on the CPU for now. The GTX 960 would gain little (docs/16).
+
 ### First-run steps
 
 Several apps start with a public default password or hand the admin role to the
@@ -219,7 +232,7 @@ first visitor. Do these the same day.
 | 7 | Media apps, in the order given. Torrents stay off until you add your Proton key | docs/08 |
 | 8 | Immich: first account becomes admin | docs/11 |
 | 9 | Wazuh: change the passwords, then install the agents | docs/14 |
-| 10 | Home Assistant: trust the proxy | docs/09 |
+| 10 | Home Assistant: reserve 10.0.0.21 for it in the router, restart it, create your account, trust the proxy | docs/09 |
 | 11 | Remote desktops, Forgejo account, Taiga: optional | docs/15, 09, 10 |
 
 **Checkpoint 9**: `http://home.lan` opens on a phone in your Wi-Fi, and again over
@@ -242,7 +255,7 @@ cloud-data (202). With the default plan that is node1.
 
 | After | Expect |
 |---|---|
-| at once | DNS and Nextcloud keep working |
+| ½ min | after a pause of at most about this long, DNS and Nextcloud work again |
 | 1–2 min | the node is declared dead |
 | 3–5 min | its guests run on the other two nodes |
 | power back | Ceph heals. Guests stay where they are; `20-enable-ha.sh` prints the commands to move them back |
@@ -256,12 +269,46 @@ Copies on `cephfs` are convenient but die with the cluster, so they do not count
 1. Set up the external target and the backup job (docs/09, Backups).
 2. Put its storage name in `BACKUP_STORAGE` in `cluster.env` and copy the repo to
    the nodes again (Phase 3).
-3. **Restore one guest** from it under a new ID and start it. Then delete it.
+3. **Restore one guest** from it under a new ID, look inside, and delete it. *Any
+   node*, with `pbs` as the name of your storage:
+   ```bash
+   pvesm list pbs --vmid 107                      # copy the name of the newest backup
+   pct restore 999 <that name> --storage vm-pool --unique 1
+   pct set 999 --delete net0 --onboot 0           # no network: 107 still uses the address
+   pct start 999 && sleep 30
+   pct exec 999 -- curl -fsS http://127.0.0.1:3000/api/healthz    # must say "pass"
+   pct stop 999 && pct destroy 999
+   ```
 4. Store outside the cluster, in a password manager that does *not* run on it:
    - the root password and the disk keys from Phase 6;
-   - every file `~/*/.env` in the VMs;
+   - the `.env` files of the VMs. *Any node* prints them:
+     ```bash
+     for g in media@10.0.0.20 cloud@10.0.0.{22,23,24,25,27}; do
+       echo "### $g"
+       ssh -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$g" 'tail -n +1 ~/*/.env'
+     done
+     ```
    - `/etc/wireguard/` from LXC 103;
    - all passwords you set in Phase 9.
+
+**When you need a backup for real**: `pct restore <id> <name> --storage vm-pool` for a
+container, `qmrestore <name> <id> --storage vm-pool` for a VM, with the guest's own ID.
+If the old one still exists, stop it, take it out of HA (`ha-manager remove ct:<id>` or
+`vm:<id>`) and delete it first. If the whole cluster is lost, repeat Phases 1–7, add the
+backup storage, restore each guest on its planned node, then do Phases 10 and 12.
+The restored VMs do not know the SSH keys of the new nodes: log in from your PC and add
+the lines of a node's `/root/.ssh/authorized_keys` to theirs, or `deploy-guest.sh` cannot
+get in.
+VMs 200, 206 and 207 come back *without* their data disk, which is not in the backup.
+Make 206 and 207 new instead (Phase 9). Give VM 200 a new empty disk before you start it,
+then let the deploy format it. Settings and passwords are back; the media is not. (This
+order is worked out from the scripts and has not been tried on a real VM.)
+
+```bash
+qm set 200 --scsi1 vm-pool:2500,discard=on,iothread=1,backup=0
+qm start 200
+bash deploy-guest.sh servarr
+```
 
 **Checkpoint 11**: a restored guest booted, and its backup came from outside the
 cluster.
@@ -290,14 +337,20 @@ bash 18-create-aiops-lxc.sh
 It watches the cluster, alerts your phone, and has the local AI write a daily
 report. It is read-only until you decide otherwise (docs/17).
 
+It did not exist in Phase 10, so put it under HA now. *Any node*:
+
+```bash
+bash 20-enable-ha.sh
+```
+
 **Checkpoint 13**: the self-test at the end says `ok` three times, and your phone
 got the test message.
 
 ## Phase 14: When the Tesla P40 arrives
 
 docs/16, *When the Tesla P40 arrives*. In short: check power, cooling and slot,
-set `AI_PROFILE="p40"` and `P40_NODE`, then scripts `26`, `16` and
-`deploy-guest.sh ai`.
+set `AI_PROFILE="p40"` and `P40_NODE`, copy the repo to the nodes, run script `26` on
+that node and reboot it, then script `16` there and `deploy-guest.sh ai`.
 
 ---
 

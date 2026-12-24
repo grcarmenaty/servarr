@@ -26,7 +26,9 @@ others=""
 for dev in "/sys/bus/pci/devices/0000:${ADDR}.0/iommu_group/devices/"*; do
     slot="${dev##*/}"
     if [[ "$slot" == "0000:${ADDR}."* ]]; then continue; fi
-    if lspci -ns "$slot" | grep -q ' 0604: '; then continue; fi   # PCI bridges may stay
+    # Bridges have no driver to lose: PCI bridges (0604), and the dummy host
+    # bridges (0600) that Ryzen CPUs often put into the same group.
+    if lspci -ns "$slot" | grep -qE ' 060[04]: '; then continue; fi
     others+="$(lspci -s "$slot")"$'\n'
 done
 if [[ -n "$others" ]]; then

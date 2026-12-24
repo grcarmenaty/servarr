@@ -54,12 +54,16 @@ want_gpu=""; if [[ -n "$GPU" ]]; then want_gpu="hostpci0: 0000:${GPU},pcie=1"; f
 have_gpu="$(grep '^hostpci0:' <<<"$conf" || true)"
 if has "memory: ${AI_MEMORY_MB}" && has "cores: ${AI_CORES}" && [[ "$have_gpu" == "$want_gpu" ]]; then
     log "The AI VM already matches AI_PROFILE=${AI_PROFILE}"
+    if grep -q stopped <<<"$(qm status "$AI_VMID")"; then log "It is off: starting it"; qm start "$AI_VMID"; fi
     exit 0
 fi
 confirm "Restart the AI VM to apply AI_PROFILE=${AI_PROFILE} (${AI_CORES} cores, ${AI_MEMORY_MB} MB${GPU:+, GPU ${GPU}})?" \
     || die "nothing changed"
-if [[ -n "$GPU" ]] && ha-manager config 2>/dev/null | grep -q "^vm:${AI_VMID}\$"; then
-    ha-manager remove "vm:${AI_VMID}"            # a VM with a card cannot move
+# Under HA, "qm shutdown" returns before the VM is off and the restart fails.
+# And a VM with a card cannot move anyway.
+if grep -qx "vm:${AI_VMID}" <<<"$(ha-manager config 2>/dev/null)"; then
+    ha-manager remove "vm:${AI_VMID}"
+    if [[ -z "$GPU" ]]; then warn "the AI VM was taken out of HA for this. Afterwards run 20-enable-ha.sh again"; fi
 fi
 qm shutdown "$AI_VMID" --timeout 180 --forceStop 1
 qm set "$AI_VMID" --memory "$AI_MEMORY_MB" --cores "$AI_CORES"

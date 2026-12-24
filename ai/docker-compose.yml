@@ -15,6 +15,10 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-b13642
     container_name: llama
     restart: unless-stopped
+    # Compose does not notice a changed preset or key file. This checksum from
+    # bootstrap.sh makes it recreate the container.
+    labels:
+      config-sum: ${LLAMA_CONFIG_SUM:-}
     command:
       - --models-preset
       - /etc/llama/presets.ini
@@ -45,6 +49,8 @@ services:
       OPENAI_API_BASE_URL: http://llama:8080/v1
       OPENAI_API_KEY: ${LLAMA_KEY_WEBUI}
       WEBUI_URL: http://chat.${DOMAIN}
+      # Without this, any other page on the home domain can read a user's chats.
+      CORS_ALLOW_ORIGIN: http://chat.${DOMAIN};http://${AI_IP}:3000
       WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY}
       # The first account becomes admin and closes sign-ups. These settings
       # are stored in the database on first start: change them later in

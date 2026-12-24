@@ -221,6 +221,10 @@ Then *Settings → Notifications → Setup Notification* → type **ntfy**:
 
 Tick *Default enabled*, press *Test*, and check that it reaches your phone.
 
+Add a second notification that does not use ntfy, for example *Email (SMTP)*. Use it for a
+monitor on `http://10.0.0.10/v1/health` and for the maintenance agent's push monitor
+(docs/17). Otherwise nobody tells you when ntfy itself is down.
+
 Kuma runs in the house it watches: it cannot report a power cut or a dead
 internet connection.
 
@@ -326,8 +330,8 @@ the media (docs/05).
 - Set `BACKUP_STORAGE="pbs"` (the ID of your storage) in `scripts/cluster.env`,
   copy the repo to the nodes and run `18-create-aiops-lxc.sh` again. The
   maintenance agent then warns when a backup is missing or too old (docs/17).
-- **Restore something now**, and again every few months. Restore container 107 to
-  a free ID, start it with its network disconnected, look around and delete it.
+- **Restore something now**, and again every few months; the commands are in the
+  RUNBOOK, Phase 11.
   With Proxmox Backup Server, also use *File Restore* to take one photo out of a
   backup of 205.
 - Home Assistant and the *arr apps also write their own configuration backups.

@@ -90,7 +90,7 @@ What it does and does not do:
 
 ### 1. ntopng — who talks to whom (per node)
 
-[ntopng](https://www.ntop.org/products/traffic-analysis/ntop/) (GPL-3.0 community
+[ntopng](https://www.ntop.org/products/traffic-analysis/ntopng/) (GPL-3.0 community
 edition) shows live traffic per host, connection and protocol.
 
 ```bash

@@ -154,14 +154,18 @@ nvidia-smi                                    # memory used, temperature
 docker compose logs llama | grep -i 'offloaded\|buffer size'
 ```
 
+The second command prints nothing at the normal log level. Add `log-verbosity = 4`
+under `[*]` in `ai/presets/p40.ini` and deploy again; take it out afterwards.
+
 Then ask for a long answer and read tokens per second under the reply.
 
 | You see | Do this in `ai/presets/p40.ini`, then deploy again |
 |---------|------|
 | out of memory at load | `n-cpu-moe = 4` for `local-main` |
 | still out of memory | `ctx-size = 16384` |
+| `nvidia-smi` shows about 22900 instead of 24500 MiB in total | not in the preset: error correction (ECC) takes the rest. If you need it, run `sudo nvidia-smi -e 0` in the VM and reboot it |
 | over 85 °C | stop, improve the airflow |
-| slow, jerky output | the 11.5 GB lookup table is being read from Ceph instead of RAM: raise the VM's memory in `cluster.env` |
+| slow, jerky output | the 11.5 GB lookup table is being read from Ceph instead of RAM: raise the VM's memory in `cluster.env`, copy it to the nodes and run `16-create-ai-vm.sh` on that node |
 
 ## Why it is built this way
 
