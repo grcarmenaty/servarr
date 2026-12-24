@@ -53,7 +53,9 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
 3. **USB stick** with the [Proxmox VE installer](https://www.proxmox.com/en/downloads)
    (docs/03).
 4. **Label** in each machine: the system disk, the 1 GbE port, the two 10 GbE ports.
-   If one of the 1 TB disks is an SSD, use it as the system disk.
+   The system disk is the NVMe SSD. Decide where the Ceph databases go: on a free part of
+   it, or on an SSD of their own (docs/05). Count your data disks per node: with six
+   instead of five, change three values first (docs/00).
 5. **A monitor and keyboard** for the installation. A Ryzen without integrated graphics
    shows no picture without a graphics card, so you may have to move one from node to
    node.
@@ -83,7 +85,7 @@ options are explained in docs/03.
 
 | Screen | Value |
 |--------|-------|
-| Target disk | the labelled system disk. **It is erased.** Options: `ext4`, `swapsize` 8 |
+| Target disk | the labelled system disk. **It is erased.** Options: `ext4`, `swapsize` 8, and `hdsize` = its size − 250 if the Ceph databases go on it too (docs/03) |
 | Location | your country, time zone, keyboard |
 | Password, e-mail | the same root password on all three |
 | Hostname | `node1.home.lan` / `node2.home.lan` / `node3.home.lan` |
@@ -160,14 +162,17 @@ bash 03-setup-ceph.sh init           # node1 only
 bash 03-setup-ceph.sh mon            # each node, one after the other
 ```
 
-Then the data disks: five per node, one at a time. The script refuses the system
-disk and disks that already belong to Ceph, but **read the model and serial number
-before you say yes**.
+Then the data disks of each node, one at a time, each with its database on the SSD. If the
+databases go on the system NVMe, first make the partition for them, once per node:
 
 ```bash
-lsblk -o NAME,SIZE,ROTA,MODEL,SERIAL
-bash 04-create-osds.sh /dev/sdX
+sgdisk -n 0:0:0 -t 0:8e00 -c 0:ceph-db /dev/nvme0n1 && partx -u /dev/nvme0n1
+lsblk -o NAME,SIZE,ROTA,MODEL,SERIAL                # find the names
+bash 04-create-osds.sh /dev/sdX /dev/nvme0n1pN      # each data disk, always the same nvme part
 ```
+
+The script refuses the system disk and disks that already belong to Ceph, but **read the
+model and serial number before you say yes**.
 
 After the last one, save the encryption keys **outside the cluster**, in a
 password manager. Repeat this after every disk you add or replace:
@@ -176,7 +181,8 @@ password manager. Repeat this after every disk you add or replace:
 ceph config-key dump | grep dm-crypt
 ```
 
-**Checkpoint 6**: `ceph osd tree` shows 15 OSDs, all `up`; `ceph -s` says
+**Checkpoint 6**: `ceph osd tree` shows one OSD per data disk (15, or 18 with six per
+node), all `up`; `ceph -s` says
 `HEALTH_OK`.
 
 ## Phase 7: Storage pools (any node)
@@ -186,7 +192,7 @@ bash 05-create-pools.sh
 ```
 
 **Checkpoint 7**: `ceph -s` is `HEALTH_OK` after a few minutes, and `ceph df` shows
-about 24.6 TiB raw (the same as 27 TB).
+about 24.6 TiB raw (27 TB; with six disks per node 27.3 TiB, 30 TB).
 
 ## Phase 8: Try a failure while nothing is at stake
 
@@ -391,7 +397,7 @@ bash 27-add-p40.sh                   # after the reboot: creates and starts the 
 
 ## Final check
 
-- [ ] `99-health-check.sh` passes on all nodes; Ceph has 15 OSDs and is `HEALTH_OK`
+- [ ] `99-health-check.sh` passes on all nodes; Ceph has one OSD per data disk and is `HEALTH_OK`
 - [ ] Every tile works at home and over WireGuard
 - [ ] No default password is left (table in Phase 9)
 - [ ] A test download is hard-linked into the library and plays in Jellyfin

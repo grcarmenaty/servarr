@@ -229,7 +229,7 @@ qm start <vmid>  ;  pct start <ctid>   # try by hand, read the error
   guest's task log, fix it, then `ha-manager set vm:<id> --state disabled` and
   `ha-manager set vm:<id> --state started`.
 - **"no space left" on a Ceph pool** — see *near-full* above.
-- **A guest with a GPU won't migrate** — by design (docs/16), it is tied to its node.
+- **A guest with a GPU won't migrate** — by design (docs/18), it is tied to its node.
 - **Processes get killed on a surviving node** — it holds too many guests. Shut down
   the AI server (`qm shutdown 207`) and Wazuh (`206`) first (docs/06, capacity).
 

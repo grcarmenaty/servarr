@@ -7,7 +7,7 @@ everywhere() { local n; for n in node1 node2 node3; do FAKE_NODE=$n bash "$1" ||
 for s in 10-create-servarr-vm.sh 13-create-cloud-vms.sh 14-create-photos-vm.sh 15-create-wazuh-vm.sh; do
     check "$s runs on every node" everywhere "$s"
 done
-for want in node1/200 node1/203 node1/205 node2/202 node2/204 node3/206; do
+for want in node3/200 node1/203 node1/205 node2/202 node2/204 node3/206; do
     check "guest ${want#*/} was created on its planned ${want%/*}" test -f "/etc/pve/nodes/${want%/*}/qemu-server/${want#*/}.conf"
 done
 check "each VM is created exactly once" test "$(grep -c 'qm create' "$CALLS")" -eq 6

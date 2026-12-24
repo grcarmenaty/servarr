@@ -22,7 +22,10 @@ Enter setup (usually `Del`/`F2` at power-on):
 
 - **SVM / AMD-V** (CPU virtualization): *Enabled* — mandatory, VMs
   won't start without it.
-- **IOMMU / AMD-Vi**: *Enabled* if present (future PCI passthrough).
+- **IOMMU / AMD-Vi**: *Enabled* (needed later for a Tesla P40).
+- **Above 4G Decoding**: *Enabled* (the same).
+- **CSM** (legacy boot): *Disabled*, so that Proxmox installs in UEFI mode. Changing this
+  later means installing the node again.
 - **Secure Boot**: *Disabled*.
 - **Restore on AC Power Loss**: *Power On* — the cluster must come
   back by itself after an outage.
@@ -32,8 +35,7 @@ Enter setup (usually `Del`/`F2` at power-on):
 
 ## Identifying the right disk and NIC (before you're in the installer)
 
-- **OS disk**: one specific 1 TB drive per node (the SSD if one of the
-  1 TBs is an SSD — `docs/00`). The installer's disk dropdown shows
+- **OS disk**: the NVMe SSD (`docs/00`). The installer's disk dropdown shows
   *model + size*; note the model string of your chosen disk beforehand
   (`lsblk -o NAME,SIZE,MODEL,SERIAL` from any live USB, or the sticker).
 - **Management NIC**: the 1 GbE port. Easiest trick: **plug in only
@@ -64,7 +66,7 @@ The size fields in the same *Options* window, and our values:
 
 | Parameter | Meaning | Our value |
 |-----------|---------|-----------|
-| `hdsize` | how much of the disk LVM uses at all | default (whole disk) |
+| `hdsize` | how much of the disk Proxmox uses at all | **NVMe size − 250** if the Ceph databases go on it too, and at least 220. Otherwise default (whole disk) |
 | `swapsize` | swap LV size (GiB) | **8** — explicit, predictable |
 | `maxroot` | max size of the root (`/`) LV | default (installer picks sanely) |
 | `minfree` | space left unallocated in the VG (snapshots/growth) | default |
@@ -72,8 +74,11 @@ The size fields in the same *Options* window, and our values:
 
 Note on `maxvz`/`local-lvm`: guests live on Ceph, so `local-lvm` stays
 empty at first. **Keep it**: the models of a Tesla P40 go there later
-(docs/18), 80 GB per card. That is also a reason to make an SSD the system
-disk.
+(docs/18), 80 GB per card.
+
+Note on `hdsize`: it cannot be made smaller later without installing again, so decide
+now where the databases go (docs/05, *The databases on an SSD*). A 500 GB NVMe
+is enough for everything: 250 for Proxmox and the models, 250 for the databases.
 
 ### 3. Localization
 

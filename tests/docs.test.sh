@@ -34,6 +34,13 @@ check "docs/12 lists the program behind every image" none < <(
         grep -qiE "^\|[^|]*$name" docs/12-software-catalog.md || echo "not listed: $name"
     done)
 
+check "docs/03 names every BIOS setting of RUNBOOK Phase 1" none < <(
+    sed -n '/^## Phase 1:/,/^\*\*Checkpoint/p' RUNBOOK.md | sed -nE 's/^\| ([A-Z][A-Za-z0-9]*( 4G Decoding| Boot| mode)?).*/\1/p' | grep -vx Setting |
+    while read -r w; do sed -n '/^## BIOS/,/^## Ident/p' docs/03-*.md | grep -qi "\*\*$w" || echo "not in docs/03: $w"; done)
+# A model with another job answers on the second port only (ai/haproxy.cfg).
+check "docs/17: reports from local-stock ask the port for other models" \
+    grep -qE '^\| Use the original model.*GPU_MODELS.*8081' docs/17-ai-maintenance.md
+
 last() { grep -nF -- "$1" RUNBOOK.md | tail -1 | cut -d: -f1; }
 check "RUNBOOK: HA runs again after the last guest is created" \
     test "$(last 'bash 20-enable-ha.sh')" -gt "$(last '18-create-aiops-lxc.sh')"

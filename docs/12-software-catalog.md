@@ -19,7 +19,7 @@ local Redis on the nodes. That is Debian's Redis 8 package, used under the AGPL.
 | Proxmox VE | hypervisor + cluster | AGPL-3.0 | [git.proxmox.com](https://git.proxmox.com) | [proxmox.com](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview) · [wiki](https://pve.proxmox.com/wiki/Main_Page) |
 | Ceph | distributed storage | LGPL-2.1/3.0 | [github.com/ceph/ceph](https://github.com/ceph/ceph) | [ceph.io](https://ceph.io) · [docs](https://docs.ceph.com) |
 | Debian | OS (nodes, VMs, LXCs) | DFSG-free | [salsa.debian.org](https://salsa.debian.org) | [debian.org](https://www.debian.org) |
-| Ubuntu 24.04 | OS of the AI VM only (docs/16) | open source, except the NVIDIA driver | [launchpad.net/ubuntu](https://launchpad.net/ubuntu) | [ubuntu.com](https://ubuntu.com/server) |
+| Ubuntu 24.04 | OS of the GPU worker VMs only (docs/16) | open source, except the NVIDIA driver | [launchpad.net/ubuntu](https://launchpad.net/ubuntu) | [ubuntu.com](https://ubuntu.com/server) |
 | FRRouting *(mesh fabric, docs/02)* | routing that survives a dead cable | GPL-2.0+ | [github.com/FRRouting/frr](https://github.com/FRRouting/frr) | [frrouting.org](https://frrouting.org) |
 | Corosync | cluster membership/quorum | BSD-3 | [github.com/corosync/corosync](https://github.com/corosync/corosync) | [wiki](https://corosync.github.io/corosync/) |
 | cryptsetup/LUKS | OSD encryption at rest | GPL-2.0+ | [gitlab.com/cryptsetup/cryptsetup](https://gitlab.com/cryptsetup/cryptsetup) | [docs](https://gitlab.com/cryptsetup/cryptsetup/-/wikis/home) |

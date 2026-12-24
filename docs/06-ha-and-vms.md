@@ -11,9 +11,9 @@ script only creates the ones planned for its node.
 
 | Node | Guests |
 |------|--------|
-| node1 | servarr, Home Assistant, cloud1, photos, adguard, kuma, aiops. Later gpu1 |
+| node1 | Home Assistant, cloud1, photos, adguard, kuma, aiops. Later gpu1 |
 | node2 | cloud-data, cloud2, caddy, wireguard, adguard2, ntfy, forgejo. Later gpu2 |
-| node3 | wazuh, AI server. Later gpu3 (the P40 cards, docs/18) |
+| node3 | servarr, wazuh, AI server. Later gpu3 (the P40 cards, docs/18) |
 
 For VMs you make yourself:
 
@@ -42,9 +42,12 @@ takes a few seconds. Or right-click the guest → *Migrate*.
 
 ```bash
 ha-manager crm-command node-maintenance enable node3    # HA guests move away
-# move or shut down the guests without HA, then reboot or repair node3
+# move or shut down the guests without HA, wait until all are gone, then reboot or repair node3
 ha-manager crm-command node-maintenance disable node3   # they move back
 ```
+
+Moving a guest by hand does not check whether it fits. Once there are P40 cards, shut
+Wazuh down (`qm shutdown 206`) instead of moving it.
 
 One node at a time, and wait for `HEALTH_OK` in `ceph -s` before the next. If
 you just reboot a node without this, its guests stop and start again with it.

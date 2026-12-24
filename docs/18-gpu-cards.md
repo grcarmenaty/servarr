@@ -66,11 +66,13 @@ places in it. An SSD does not notice that. A hard disk manages roughly 100–200
 per second, which would hold the card back badly.
 
 So the models are stored on the node itself (`GPU_STORAGE`, by default `local-lvm` on the
-system disk), not on Ceph. If a node's system disk is a hard disk:
+system disk), not on Ceph. **With the NVMe system disks of this cluster nothing is
+missing.** Only if a node's system disk were a hard disk:
 
 - best: add a small SSD (128 GB is plenty; an M.2 one needs no SATA port, but check the
   manual for shared ports). In Proxmox: *node → Disks → LVM-Thin → Create*, name it e.g.
-  `gpu-ssd`, and set `GPU_STORAGE="gpu-ssd"`. It must have the same name in every node;
+  `gpu-ssd`, and set `GPU_STORAGE="gpu-ssd"`. If only this node needs it, put that line in
+  `scripts/cluster.local.env` on this node alone. The setting is read when the VM is created;
 - or give this node's card `local-dense`, which has no such table.
 
 The deploy measures the disk and tells you if it is too slow.
@@ -84,7 +86,11 @@ One node at a time. Do not open the next one before Ceph is healthy again.
    ha-manager crm-command node-maintenance enable node2
    ceph osd set noout
    ```
-   Move or shut down what is left on it (docs/06), then shut the node down.
+   Shut down what HA does not move: `qm shutdown 206` (Wazuh) if this is node3, and desktops.
+   Do not move Wazuh: once the other nodes have cards, there may be no room for it. It
+   starts again together with node3.
+   Wait until the web page shows no running guest on the node, then `poweroff`. Pull its
+   power cord before you open it.
 2. **Look at the card**: burnt pins, bent fins, missing parts. Photograph the label.
 3. **Install card, duct and fan**. Set the BIOS as in RUNBOOK Phase 1, *Above 4G
    Decoding* above all. Start, and check that the fan blows.
@@ -93,15 +99,16 @@ One node at a time. Do not open the next one before Ceph is healthy again.
    ```bash
    ceph osd unset noout
    ```
-   Wait for `HEALTH_OK`.
+   Wait for `HEALTH_OK`. Leave the node in maintenance until step 7.
 5. **On the node with the card:**
    ```bash
    bash /root/servarr/scripts/27-add-p40.sh
    ```
    It checks the card, reserves it, and asks for a reboot. Reboot, and run it **once
    more**: it creates the VM, installs the driver, downloads the 32 GB model and starts it.
-6. `http://10.0.0.27:8404` shows the worker in green after a few minutes. Programs and
-   the chat page use it from then on, without any change.
+6. `http://10.0.0.27:8404` shows the worker in green under `gpu_main` after a few minutes
+   (a card with another job: under `gpu_other`). The rest stays red, because every card is
+   listed in both places. Programs and the chat page use it from then on, without any change.
 7. **End the maintenance**, on any node, and tell the maintenance agent about the new VM:
    ```bash
    ha-manager crm-command node-maintenance disable node2
@@ -118,10 +125,13 @@ period is the deadline.
    nvidia-smi -q -x > ~/card-on-arrival.xml
    nvidia-smi -q -d ECC,PAGE_RETIREMENT
    ```
-   Return it if any page is *pending*, or if more than a dozen are retired.
+   Return it if any page is *pending*, or if more than a dozen are retired. *ECC Mode* must say
+   *Enabled* during these tests: without it the card does not notice bad memory. If it does
+   not, `sudo nvidia-smi -e 1` and reboot the VM first.
 2. **Speed:** `sudo python3 measure.py`. For comparison: the original model in a similar
-   size [answered at 35–38 tokens per second](https://github.com/ahtx/kindi/issues/102) on
-   a P40 and read text at 700–800. This exact file has not been measured by anyone I found.
+   size [answered at 30–38 tokens per second](https://github.com/ahtx/kindi/issues/102) on
+   a P40 and read text at 615–800, with a small part of it on the CPU. Long texts are slower.
+   This exact file has not been measured by anyone I found.
 3. **Heat:** `sudo python3 measure.py 30`. It should stay below 75 °C. Feel the power plug
    as well; it must not get hot. Watch the disks' temperatures too.
 4. **Errors:** `sudo dmesg | grep -i xid` must print nothing, and step 1 no new pages.
@@ -161,8 +171,9 @@ cd ~/ai && sudo bash low-idle-power.sh          # "remove" undoes it
 
 ## Afterwards
 
-- **Moving a card** to another node: destroy the old worker (`qm destroy 212 --purge` on its
-  node; it holds nothing but the model), then *A card arrives* in the new node.
+- **Moving a card** to another node: on its node, destroy the old worker, which holds
+  nothing but the model: `qm stop 212 && qm destroy 212 --purge`. Empty that node as in
+  step 1, take the card out, and finish with steps 4 and 7. Then *A card arrives* in the new node.
 - **Moving it to another slot**: run `27-add-p40.sh` again. Until then Proxmox refuses to
   start the VM. That is intended: a slot number can change when hardware changes, and
   the VM would otherwise take whatever device sits there.

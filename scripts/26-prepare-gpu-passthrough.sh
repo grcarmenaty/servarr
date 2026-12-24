@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reserve this node's NVIDIA card for a VM (docs/16; for a P40 start with
+# Reserve this node's NVIDIA card for a VM (docs/18; for a P40 start with
 # 27-add-p40.sh, which calls this): at the next boot the
 # card is claimed by vfio-pci, and no host driver touches it. Run on the node
 # that holds the card, then reboot that node. Safe to re-run.
@@ -18,6 +18,9 @@ ADDR="$(find_gpu "${1:-}")"
 log "Card and its companion functions:"
 lspci -nns "$ADDR"
 IDS="$(lspci -ns "$ADDR" | awk '{print $3}' | sort -u | paste -sd, -)"
+CONF=/etc/modprobe.d/gpu-passthrough.conf
+# A card reserved earlier stays reserved (a GTX 960 next to a P40).
+ALL_IDS="$({ tr , '\n' <<<"$IDS"; sed -n 's/^options vfio-pci ids=//p' "$CONF" 2>/dev/null | tr , '\n' || true; } | sort -u | paste -sd, -)"
 
 compgen -G '/sys/kernel/iommu_groups/*' >/dev/null \
     || die "the IOMMU is off: enable SVM and IOMMU in the BIOS (RUNBOOK Phase 1), then retry"
@@ -38,16 +41,17 @@ if [[ -n "$others" ]]; then
     die "move the card to another slot (usually the one wired to the CPU) and retry"
 fi
 
-if [[ "$(lspci -n | grep -cE ' 03(00|02): ')" -eq 1 ]]; then
-    warn "this is the node's only graphics device: its own screen goes dark after the reboot."
+# 0300 is a card with a screen output. A Tesla (0302) has none.
+if [[ "$(lspci -n | awk '$2 == "0300:" {print $1}')" == "${ADDR}".[0-7] ]]; then
+    warn "this is the node's only graphics card with a screen output: its own screen goes dark after the reboot."
     warn "Make sure SSH works, and that the machine boots without a monitor."
 fi
 confirm "Reserve ${ADDR} (${IDS}) for VMs on $(hostname)?" || die "aborted, nothing changed"
 
 printf '%s\n' vfio vfio_iommu_type1 vfio_pci > /etc/modules-load.d/vfio.conf
-cat > /etc/modprobe.d/gpu-passthrough.conf <<EOF
+cat > "$CONF" <<EOF
 # Written by 26-prepare-gpu-passthrough.sh
-options vfio-pci ids=${IDS}
+options vfio-pci ids=${ALL_IDS}
 softdep nouveau pre: vfio-pci
 softdep snd_hda_intel pre: vfio-pci
 blacklist nouveau

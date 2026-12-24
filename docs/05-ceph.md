@@ -76,14 +76,44 @@ from now. Without it Proxmox creates an unencrypted OSD and says nothing.
 
 Options:
 
-- Put an HDD's metadata on a spare SSD partition, which makes it much faster:
-  `bash 04-create-osds.sh /dev/sdb /dev/sda4`. The partition must be at least
-  10% of the HDD's size (300 GB for a 3 TB disk), or Proxmox refuses. If that SSD
-  dies, every OSD that uses it is lost with it.
+- **Hard disk with its database on an SSD**: much faster, see the next section.
 - Ceph detects HDD or SSD and records it as the OSD's *device class*
   (used in §5).
 
 Verify: `ceph osd tree` shows all OSDs `up`, spread across the three hosts.
+
+### The databases on an SSD
+
+Ceph keeps a small database for each disk. On a hard disk that database causes most of the
+slow head movements, so put it on an SSD. Give the same device for every hard disk of the
+node; they share it:
+
+```bash
+bash 04-create-osds.sh /dev/sdb /dev/nvme0n1p4
+bash 04-create-osds.sh /dev/sdc /dev/nvme0n1p4      # and so on
+```
+
+Each disk gets 2% of its size, at least 30 GB (`OSD_DB_GB` in `cluster.env` overrides it).
+For two 3 TB and four 1 TB disks that is about 230 GB per node. The script checks
+the space before it wipes anything. The database is encrypted together with its disk.
+
+Which device:
+
+- **A part of the system NVMe.** Leave that space free when you install (docs/03,
+  `hdsize`), then make one partition of it. This only uses free space:
+  ```bash
+  sgdisk -n 0:0:0 -t 0:8e00 -c 0:ceph-db /dev/nvme0n1 && partx -u /dev/nvme0n1
+  lsblk /dev/nvme0n1                 # the new partition is the last one
+  ```
+- **An SSD of its own**: give the whole empty device, e.g. `/dev/nvme1n1`.
+
+**If that SSD dies, every disk that uses it is lost**, as if the whole node had died. The
+other two nodes still hold everything, but all of this node has to be rebuilt. That is
+why the system NVMe is a reasonable place: without it the node is down anyway. Watch its
+wear: `smartctl -a /dev/nvme0n1 | grep -i 'percentage used'`. Consumer SSDs without
+power-loss protection are also noticeably slower at the small writes Ceph makes.
+
+Do it from the start. Adding a database later means recreating each disk (docs/07).
 
 ### Encryption at rest
 
@@ -125,7 +155,8 @@ comes through WireGuard (docs/09). Encrypt backups that leave the house too.
 
 `OSD_MEMORY_TARGET` in `cluster.env` is 3 GiB per OSD instead of Ceph's
 default 4 GiB; `04-create-osds.sh` applies it. With 5 OSDs per node that
-leaves 5 GiB more for guests (docs/06). On nodes with 16 GB or less, use
+leaves 5 GiB more for guests (docs/06). With **six** data disks per node set 2.5 GiB
+(`2684354560`), or the guests of a failed node no longer fit next to a P40. On nodes with 16 GB or less, use
 2 GiB (`2147483648`). To change it later:
 
 ```bash

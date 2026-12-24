@@ -5,14 +5,15 @@ fake_cluster
 sed -i 's#/sys/#/tmp/sys/#g; s#/proc/meminfo#/tmp/meminfo#' 27-add-p40.sh 26-prepare-gpu-passthrough.sh
 echo 'MemAvailable: 30000000 kB' > /tmp/meminfo
 D=/tmp/sys/bus/pci/devices/0000:0a:00.0; G=/tmp/sys/kernel/iommu_groups/14
-mkdir -p $D $G/devices /tmp/sys/class/net/nic0/device /etc/pve/mapping /etc/modules-load.d /etc/modprobe.d; ln -s $G $D/iommu_group; touch $G/devices/0000:0a:00.0
+mkdir -p $D $G/devices /tmp/sys/class/net/nic0/device /etc/modules-load.d /etc/modprobe.d; ln -s $G $D/iommu_group; touch $G/devices/0000:0a:00.0
 echo 0x10de > $D/vendor; echo 0x1b38 > $D/device; echo 0x10de > $D/subsystem_vendor; echo 0x11d9 > $D/subsystem_device
+unset_bar() { printf '0x00000000f6000000 0x00000000f6ffffff 0x0\n0x0000000000000000 0x00000007ffffffff 0x000000002014220c\n' > $D/resource; }
 small() { printf '0x00000000f6000000 0x00000000f6ffffff 0x0\n0x0 0x0 0x0\n' > $D/resource; }
 big()   { printf '0x00000000f6000000 0x00000000f6ffffff 0x0\n0x0000007800000000 0x0000007fffffffff 0x0\n' > $D/resource; }
 big
 printf 'lvmthin: local-lvm\n\tthinpool data\n\tvgname pve\n\nrbd: vm-pool\n\tpool vm-pool\n' > /etc/pve/storage.cfg
-printf '#!/bin/bash\necho "$FAKE_NODE pvesm $*" >> $CALLS; [[ "$*" == *nope* ]] && exit 1; echo "Name Type Status Total Used Available"; echo "x lvmthin active 0 0 ${FREE_GB:-700}000000 1"\n' > /tmp/stubs/pvesm.new
-printf '#!/bin/bash\necho "$FAKE_NODE pvesh $*" >> $CALLS; [[ $1 == create ]] && printf "%%s\\n\\tmap x\\n\\n" "$4" >> /etc/pve/mapping/pci.cfg; exit 0\n' > /tmp/stubs/pvesh.new
+printf '#!/bin/bash\necho "$FAKE_NODE pvesm $*" >> $CALLS; [[ "$*" == *nope* ]] && exit 1; echo "Name Type Status Total Used Available"; echo "x lvmthin ${STATUS:-active} 0 0 ${FREE_GB:-700}000000 1"\n' > /tmp/stubs/pvesm.new
+printf '#!/bin/bash\necho "$FAKE_NODE pvesh $*" >> $CALLS; [[ $1 == create ]] || exit 0; [[ -d /etc/pve/mapping ]] || exit 2; printf "%%s\\n\\tmap x\\n\\n" "$4" >> /etc/pve/mapping/pci.cfg; exit 0\n' > /tmp/stubs/pvesh.new
 printf '#!/bin/bash\necho /dev/sda3\n' > /tmp/stubs/pvs.new
 printf '#!/bin/bash\necho ${ROTA:-0}\n' > /tmp/stubs/lsblk.new
 printf '#!/bin/bash\necho ID_NET_LINK_FILE=${LINK:-/tmp/pinned.link}\n' > /tmp/stubs/udevadm.new; echo Name=nic0 > /tmp/pinned.link
@@ -30,6 +31,12 @@ refute "nothing was created" called 'qm create|pvesh'
 mkdir -p /tmp/sys/firmware/efi
 check "--check: ready" bash 27-add-p40.sh --check
 refute "--check: hard disk under the models" env ROTA=1 bash 27-add-p40.sh --check
+refute "--check: storage limited to other nodes" env STATUS=disabled bash 27-add-p40.sh --check
+check "and says so" said 'does not exist here'
+refute "--check: too little room for the models" env FREE_GB=60 bash 27-add-p40.sh --check
+sed -i 's/^\tvgname pve/\tpath x/' /etc/pve/storage.cfg
+refute "--check: a storage of unknown kind is not called an SSD" bash 27-add-p40.sh --check
+check "and says that it cannot tell" said 'cannot tell which disk'; sed -i 's/^\tpath x/\tvgname pve/' /etc/pve/storage.cfg
 refute "--check: port names not pinned" env LINK=/usr/lib/systemd/network/99-default.link bash 27-add-p40.sh --check
 check "and names the port" said 'nic0'
 refute "--check: AI server missing" env NO_AI=1 bash 27-add-p40.sh --check
@@ -39,6 +46,7 @@ refute "none of that changed anything" called 'qm create|pvesh|update-initramfs'
 echo "- the first card arrives, in node2"
 export FAKE_NODE=node2 FAKE_GPU=p40
 refute "AI server not deployed: stops" env NO_AI=1 bash 27-add-p40.sh
+unset_bar; refute "a memory window without an address: stops" add
 small; refute "no memory window from the BIOS: stops" add
 check "and names the setting" said 'Above 4G'; big
 check "first run reserves the card" add
@@ -48,6 +56,8 @@ export FAKE_DRIVER=vfio-pci
 refute "not enough memory free: stops" bash -c "echo 'MemAvailable: 9000000 kB' > /tmp/meminfo; bash 27-add-p40.sh"
 echo 'MemAvailable: 30000000 kB' > /tmp/meminfo
 refute "storage too full: stops" env FREE_GB=20 bash 27-add-p40.sh
+refute "storage limited to other nodes: stops" env STATUS=disabled bash 27-add-p40.sh
+check "and names the setting" said 'GPU_STORAGE'
 refute "hard disk, and you say no: stops" env ROTA=1 bash -c 'echo n | bash 27-add-p40.sh'
 refute "still no VM" called 'qm create'
 check "second run creates the worker" add

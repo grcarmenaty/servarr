@@ -48,6 +48,33 @@ refute "osd: nothing was wiped" called 'zap'
 check "osd: accepts an empty disk" answer 'y\n' 04-create-osds.sh /dev/sdc
 check "osd: reminds of the new key" said 'NEW encryption key'
 check "osd: encrypted" called 'pveceph osd create /dev/sdc --encrypted 1$'
+# hard disk sdc, SSD partition nvme0n1p4 for the databases
+for p in nvme0n1p4 nvme1n1 nvme0n1; do mknod /dev/$p b 7 $((50 + RANDOM % 100)) 2>/dev/null; done
+stub lsblk <<'S'
+case "$*" in
+    "-nrspo NAME,TYPE /dev/mapper/pve-root") printf '/dev/mapper/pve-root lvm\n/dev/nvme0n1p3 part\n/dev/nvme0n1 disk\n' ;;
+    "-dno ROTA /dev/sd"*) echo 1 ;; "-dno ROTA "*) echo 0 ;;
+    "-nro NAME "*) echo "${3#/dev/}" ;;
+esac
+S
+stub blockdev <<<'case "$2" in */sdc) echo 3000592982016 ;; */sdb) echo 1000204886016 ;; *) echo ${SSD_BYTES:-322122547200} ;; esac'
+stub pvs <<<'[ -z "$DB_VG" ] || echo "  $DB_VG"'
+stub vgs <<<'echo "  ${VG_FREE:-240.00}"'
+stub blkid <<<'[ -z "$DB_CONTENT" ] || echo "$DB_CONTENT"'
+P=/dev/nvme0n1p4; : > "$CALLS"
+refute "db: hard disk without an SSD asks first" answer 'n\n' 04-create-osds.sh /dev/sdc
+refute "db: the whole system disk is refused" answer 'y\n' 04-create-osds.sh /dev/sdc /dev/nvme0n1
+check "db: ... and says to make a partition" said 'one empty partition'
+refute "db: a partition with other data is refused" env DB_CONTENT='TYPE="xfs"' bash -c "echo y | bash 04-create-osds.sh /dev/sdc $P"
+refute "db: another volume group is refused" env DB_VG=pve bash -c "echo y | bash 04-create-osds.sh /dev/sdc $P"
+refute "db: a hard disk as database device is refused" answer 'y\n' 04-create-osds.sh /dev/sdc /dev/sdb
+refute "db: too small is refused" env SSD_BYTES=32212254720 bash -c "echo y | bash 04-create-osds.sh /dev/sdc $P"
+refute "db: full is refused" env DB_VG=ceph-x VG_FREE=12.5 bash -c "echo y | bash 04-create-osds.sh /dev/sdc $P"
+refute "db: none of that wiped the disk" called 'zap'
+check "db: first disk, 2% of 3 TB" answer 'y\n' 04-create-osds.sh /dev/sdc $P
+check "db: ... encrypted, with a size" called "pveceph osd create /dev/sdc --encrypted 1 --db_dev $P --db_dev_size 55\$"
+check "db: second disk shares it, at least 30 GB" env DB_VG=ceph-x bash -c "echo y | bash 04-create-osds.sh /dev/sdb $P"
+check "db: ... with its own size" called "osd create /dev/sdb .*--db_dev_size 30\$"
 stub findmnt <<<'echo rpool/ROOT'
 refute "osd: stops when the root disk cannot be determined" answer 'y\n' 04-create-osds.sh /dev/sdc
 

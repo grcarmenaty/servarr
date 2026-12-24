@@ -135,6 +135,8 @@ create_vm() {
         --nameserver "$LAN_DNS" --searchdomain "$DOMAIN" --ciupgrade 1
     qm start "$id"
     qm set "$id" --delete tags
+    # A new VM has a new host key. An old one from its predecessor would lock us out.
+    ssh-keygen -R "$ip" -f /root/.ssh/known_hosts_guests >/dev/null 2>&1 || true
     rm -f "$keys"
     log "${name}: created and booting"
 }
@@ -160,17 +162,26 @@ find_gpu() {
 find_gpu_id() {
     local cards
     cards="$(lspci -nd "$1" | awk '{sub(/\.[0-9]+$/, "", $1); print $1}' | sort -u)"
-    [[ "$(grep -c . <<<"$cards" || true)" -le 1 ]] || die "two cards of type $1 in $(hostname): the scripts plan one per node (docs/16)"
+    [[ "$(grep -c . <<<"$cards" || true)" -le 1 ]] || die "two cards of type $1 in $(hostname): the scripts plan one per node (docs/18)"
     echo "$cards"
 }
 
 card_driver() { lspci -ks "$1.0" | sed -n 's/.*Kernel driver in use: //p'; }
 
+# storage_free_gb <storage>: free GiB, or nothing when this node cannot use it.
+# "pvesm status" also succeeds for a storage that is limited to other nodes.
+storage_free_gb() {
+    { pvesm status --storage "$1" 2>/dev/null || true; } | awk 'NR==2 && $3 == "active" {print int($6 / 1048576)}'
+}
+
+# storage_vg <storage>: volume group of an LVM storage, nothing for other kinds.
+storage_vg() { awk -v s="$1" '/^[a-z]+: / {on = ($2 == s)} on && $1 == "vgname" {print $2}' /etc/pve/storage.cfg; }
+
 # storage_is_rotating <storage>: true if an LVM storage lies on a hard disk.
 # Other kinds count as fine here; the speed test inside the VM has the last word.
 storage_is_rotating() {
     local vg pv
-    vg="$(awk -v s="$1" '/^[a-z]+: / {on = ($2 == s)} on && $1 == "vgname" {print $2}' /etc/pve/storage.cfg)"
+    vg="$(storage_vg "$1")"
     [[ -n "$vg" ]] || return 1
     for pv in $(pvs --noheadings -o pv_name -S "vg_name=${vg}"); do
         if grep -q 1 <<<"$(lsblk -nso ROTA "$pv")"; then return 0; fi
@@ -179,14 +190,15 @@ storage_is_rotating() {
 }
 
 # ai_env <regex>: matching lines from the .env of the AI front (VM or LXC), or nothing.
+# Errors stay visible: a rebuilt VM with a new host key looks like "not deployed" otherwise.
 ai_env() {
     local node
     node="$(guest_node "$AI_LXC_ID")"
     if [[ -n "$node" ]]; then
-        node_ssh "$node" "pct exec $AI_LXC_ID -- grep -E '$1' /opt/ai/.env" 2>/dev/null || true
+        node_ssh "$node" "pct exec $AI_LXC_ID -- grep -E '$1' /opt/ai/.env" || true
     else
-        ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
-            -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$CLOUD_USER@$AI_IP" "grep -E '$1' ai/.env" 2>/dev/null || true
+        ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
+            -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$CLOUD_USER@$AI_IP" "grep -E '$1' ai/.env" || true
     fi
 }
 

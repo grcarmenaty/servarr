@@ -63,7 +63,7 @@ echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
       source scripts/cluster.env
       # shellcheck source=/dev/null
       if [[ -f scripts/cluster.local.env ]]; then source scripts/cluster.local.env; fi
-      echo "nodes ${NODE_NAMES[*]}"; echo "osd ${OSD_MEMORY_TARGET:-4294967296}"
+      echo "nodes ${NODE_NAMES[*]}"; echo "osd ${OSD_MEMORY_TARGET:-4294967296} ${OSDS_PER_NODE} ${OSD_TB_PER_NODE}"
       g() { echo "guest $1 $2 $3 $4 ${GUEST_NODE[$1]:-NONE} $5"; }   # id name ip mem node disks
       for i in "${!CORE_LXC_NAMES[@]}"; do g "${CORE_LXC_IDS[$i]}" "${CORE_LXC_NAMES[$i]}" "${CORE_LXC_IPS[$i]}" "${CORE_LXC_MEM[$i]}" "$CORE_LXC_DISK_GB"; done
       for i in "${!CLOUD_APP_VMIDS[@]}"; do g "${CLOUD_APP_VMIDS[$i]}" "${CLOUD_APP_NAMES[$i]}" "${CLOUD_APP_IPS[$i]}" "$CLOUD_APP_MEMORY_MB" "$CLOUD_APP_ROOT_GB"; done
@@ -81,27 +81,38 @@ echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
       out=(); if [[ "$HA_ENROLL_WAZUH" != yes ]]; then out+=("$WAZUH_VMID"); fi
       if [[ "$HA_ENROLL_AI" != yes ]]; then out+=("$AI_VMID"); fi
       echo "optout ${out[*]}"
+      # The pairs that 20-enable-ha.sh keeps on different nodes.
+      echo "apart ${CLOUD_APP_VMIDS[*]:0:2}"; echo "apart ${CORE_LXC_IDS[0]} ${CORE_LXC_IDS[4]}"
+      # 27-add-p40.sh and the router count on this order and on three entries.
+      for i in "${!NODE_NAMES[@]}"; do
+          id="${GPU_VMIDS[$i]:-}"; model="${GPU_MODELS[$i]:-}"
+          [[ -n "$id" && -n "$model" && "${GPU_NAMES[$i]:-}" == gpu* && -n "${GPU_IPS[$i]:-}" ]] || { echo "bad GPU_NAMES (must start with gpu), GPU_VMIDS, GPU_IPS and GPU_MODELS need an entry for ${NODE_NAMES[$i]}"; continue; }
+          [[ "${GUEST_NODE[$id]:-}" == "${NODE_NAMES[$i]}" ]] || echo "bad GPU worker ${id} belongs to ${NODE_NAMES[$i]}, but GUEST_NODE says ${GUEST_NODE[$id]:-nothing}"
+          [[ -f "ai/models/${model}.env" ]] || echo "bad GPU_MODELS: there is no model '${model}' (ai/models/)"
+      done
     ) | python3 -c '
 import itertools, sys
-G, W, ips, err = [], [], {}, 0
+G, W, ips, apart, err = [], [], {}, {}, 0
+def bad(m):
+    global err; err = 1; print(f"  \033[1;31mFAIL\033[0m {m}")
+def ok(m): print(f"  \033[1;32mok\033[0m   {m}")
 for l in sys.stdin:
     k, *v = l.split()
     if k == "nodes": nodes = v
-    elif k == "osd": osd = int(v[0]) / 2**30
+    elif k == "osd": osd, disks, tb = int(v[0]) / 2**30, int(v[1]), float(v[2])
     elif k in ("guest", "worker"):
         (G if k == "guest" else W).append((int(v[0]), v[1], v[2], int(v[3]) / 1024, v[4], int(v[5]))); ips.setdefault(v[2], []).append(v[1])
     elif k == "ip": ips.setdefault(v[1], []).append(v[0])
     elif k == "optout": opt = set(map(int, v))
-def bad(m):
-    global err; err = 1; print(f"  \033[1;31mFAIL\033[0m {m}")
-def ok(m): print(f"  \033[1;32mok\033[0m   {m}")
+    elif k == "apart": a, b = map(int, v); apart[a] = b; apart[b] = a
+    elif k == "bad": bad(" ".join(v))
 for ip, who in ips.items():
     if len(who) > 1: bad(f"{ip} is used by {who}")
 if len({g[0] for g in G + W}) != len(G + W): bad("a guest ID is used twice")
 if set(g[4] for g in G + W) - set(nodes): bad("a guest has no valid node in GUEST_NODE"); sys.exit(1)
 if len({w[4] for w in W}) != len(W): bad("two GPU workers are planned for one node")
-# 62 GB visible of 64, 5 OSDs, 3.5 GB for Proxmox, Ceph mon/mgr/mds and cache
-free = 62 - 5 * osd - 3.5
+# 62 GB visible of 64, the OSDs, 3.5 GB for Proxmox, Ceph mon/mgr/mds and cache
+free = 62 - disks * osd - 3.5
 # Cards can arrive in any order: check every combination of nodes that have one.
 for r in range(len(W) + 1):
     low, fits = (99, ""), True
@@ -112,13 +123,18 @@ for r in range(len(W) + 1):
             if use[n] > free: bad(f"P40 in {where}: {n} needs {use[n]:.1f} GB for guests but has {free:.1f}"); fits = False
         for dead in nodes:                   # a worker dies with its node, the HA guests move
             room = {n: free - use[n] for n in nodes if n != dead}
-            for m in sorted((g[3] for g in G if g[4] == dead and g[0] not in opt), reverse=True):
-                n = max(room, key=room.get); room[n] -= m      # biggest first, into the emptiest node
-            low = min(low, (min(room.values()), f"P40 in {where}, {dead} lost"))
+            at = {g[0]: g[4] for g in G if g[4] != dead}
+            # Like Proxmox: one by one in order of their ID, to the emptiest node
+            # that does not hold the other half of the pair.
+            for g in sorted(g for g in G if g[4] == dead and g[0] not in opt):
+                may = [n for n in room if n != at.get(apart.get(g[0]))]
+                if not may: continue
+                n = at[g[0]] = max(may, key=room.get); room[n] -= g[3]
+            low = min(low, (min(room.values(), default=0), f"P40 in {where}, {dead} lost"))
     if low[0] < 0: bad(f"{r} cards: the HA guests do not fit, {-low[0]:.1f} GB short ({low[1]})")
     elif fits: ok(f"{r} x P40, in any combination of nodes: fits; in the worst case {low[0]:.1f} GB stay free ({low[1]})")
 disk = sum(g[5] for g in G + W) * 2**30 / 1e12
-safe = 9 * 0.55
+safe = tb * 0.55
 if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, safe capacity is {safe:.2f} TB")
 else: ok(f"disks {disk:.1f} of {safe:.2f} TB on Ceph, with all three workers")
 sys.exit(err)' || fail=1

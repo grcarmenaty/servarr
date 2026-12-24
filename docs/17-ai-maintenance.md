@@ -140,7 +140,7 @@ Ideas in the order I would add them. None of this is built.
 | | |
 |---|---|
 | Limits and thresholds | `aiops/aiops.conf.example`, then run script 18 again |
-| Use the original model for reports | set `name = local-stock` there, after `fetch-models.sh local-stock` (docs/16). A swap takes minutes, and chat waits meanwhile |
+| Use the original model for reports | needs a P40 of its own: set it to `local-stock` in `GPU_MODELS` (docs/18). Then `name = local-stock` and port `8081` in `url` there. While that card is down, reports come without analysis |
 | Self-test | `pct exec 109 -- runuser -u aiops -- aiops check` |
 | Report now | `pct exec 109 -- systemctl start aiops-report` (returns when it is done, which can take minutes) |
 | Logs | `pct exec 109 -- journalctl -u aiops-alerts -u aiops-report` |

@@ -25,4 +25,15 @@ check "the card is reserved" test -e $M
 rm $M; export FAKE_GPU=two; touch $G/14/devices/0000:01:00.0
 refute "another device in the group: stops" bash -c 'echo y | bash 26-prepare-gpu-passthrough.sh 0a:00'
 refute "and writes nothing" test -e $M
+G=/tmp/sys/kernel/iommu_groups
+mkdir -p $G/15/devices $D/0000:01:00.0; ln -s $G/15 $D/0000:01:00.0/iommu_group; touch $G/15/devices/0000:01:00.0 $G/15/devices/0000:01:00.1
+rm $G/14/devices/0000:01:00.0
+both() { echo y | bash 26-prepare-gpu-passthrough.sh "$1"; }
+check "a P40 next to a GTX 960" both 0a:00
+refute "a P40 has no screen to lose" said 'goes dark'
+check "then the GTX 960 as well" both 01:00
+check "its screen goes dark, although there is a P40" said 'goes dark'
+check "both cards stay reserved" grep -q 'ids=10de:0fba,10de:1401,10de:1b38$' $M
+check "also when the P40 comes last" both 0a:00
+check "and both are there" grep -q 'ids=10de:0fba,10de:1401,10de:1b38$' $M
 finish

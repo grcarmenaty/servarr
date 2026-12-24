@@ -173,7 +173,8 @@ container restarts when it moves to another node, a VM keeps running.
 
 ### Troubleshooting
 
-- **Everything is answered by `cpu`**: open the status page. A card that is not green is
+- **Everything is answered by `cpu`**: open the status page. Each card is listed twice, under
+  `gpu_main` and `gpu_other`, and is green in one of them. One that is green in neither is
   still loading, too hot (`journalctl -u gpu-guard` in its VM) or failing
   (`docker compose logs llama` there).
 - **401**: the keys are in `~/ai/.env` of the front; deploy `ai` again, then the cards.

@@ -9,7 +9,7 @@ stub() { rm -f "/tmp/stubs/$1"; printf '#!/bin/bash\necho "$FAKE_NODE %s $*" >> 
 printf '#!/bin/bash\n' > /tmp/stubs/sleep; chmod +x /tmp/stubs/sleep
 stub pvecm <<<'echo "Quorate:          ${Q:-Yes}"'
 N=/etc/pve/nodes; H=/etc/pve/ha; mkdir -p $H; touch $H/res
-for g in node1/qemu-server/203 node1/qemu-server/205 node2/qemu-server/204 node3/qemu-server/206 node3/qemu-server/207 node3/qemu-server/200 node1/lxc/101 node2/lxc/105; do echo "memory: 1" > $N/$g.conf; done
+for g in node1/qemu-server/203 node1/qemu-server/205 node2/qemu-server/204 node3/qemu-server/206 node3/qemu-server/207 node2/qemu-server/200 node1/lxc/101 node2/lxc/105; do echo "memory: 1" > $N/$g.conf; done
 echo "tags: provisioning" > $N/node2/qemu-server/202.conf
 # keeps the resource list; refuses rules like the real one (seen on PVE 9.3):
 # for unmanaged guests, and until the HA manager knows the nodes
@@ -29,7 +29,7 @@ S
 echo vm:206 > $H/res; echo vm:207 >> $H/res; echo "hostpci0: 01:00" >> $N/node3/qemu-server/207.conf
 refute "ha: refuses without quorum" env Q=No bash 20-enable-ha.sh
 check "ha: runs from node1" bash 20-enable-ha.sh
-check "ha: a guest off its planned node is listed" said 'ha-manager migrate vm:200 node1'
+check "ha: a guest off its planned node is listed" said 'ha-manager migrate vm:200 node3'
 for s in vm:203 vm:204 vm:205 vm:200 ct:101 ct:105; do check "ha: $s enrolled, whatever its node" grep -qx $s $H/res; done
 refute "ha: wazuh (HA_ENROLL_WAZUH=no) was taken out" grep -qx vm:206 $H/res
 refute "ha: a GPU guest was taken out" grep -qx vm:207 $H/res
