@@ -36,7 +36,8 @@ services:
     ports:
       - "8080:80"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost/status.php | grep -q '\"installed\":true'"]
+      # The last two catch an upgrade that was interrupted: it is not repeated by itself
+      test: ["CMD-SHELL", "curl -fsS http://localhost/status.php | grep -q '\"installed\":true,\"maintenance\":false,\"needsDbUpgrade\":false'"]
       interval: 15s
       timeout: 10s
       retries: 4

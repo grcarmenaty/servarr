@@ -36,12 +36,17 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-n
 guest() { ssh "${SSH_OPTS[@]}" "$HOST" "$@"; }
 
 wait_ssh() {
+    local err=""
     log "Waiting for ${HOST}"
     for _ in $(seq 60); do
-        if guest true 2>/dev/null; then return; fi
+        if err="$(guest true 2>&1)"; then return; fi
+        # This one never passes by itself. Each node remembers the key of the VM it saw first.
+        if [[ "$err" == *"IDENTIFICATION HAS CHANGED"* ]]; then
+            die "${HOST#*@} has another SSH host key than before. If you made this VM new, forget the old one and try again: ssh-keygen -R ${HOST#*@} -f /root/.ssh/known_hosts_guests"
+        fi
         sleep 5
     done
-    guest true || die "cannot log in to ${HOST}. If the VM was rebuilt: ssh-keygen -R ${HOST#*@} -f /root/.ssh/known_hosts_guests"
+    die "cannot log in to ${HOST}: ${err}. With 'Permission denied', the VM does not know the key of this node: try another node, or add it (RUNBOOK Phase 11)"
 }
 
 # Values from cluster.env that the stacks need. KEY=VALUE, no spaces in values.

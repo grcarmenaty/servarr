@@ -25,7 +25,7 @@ Ceph, so it live-migrates and can be under HA like any other guest.
 | Kapowarr | 5656 | comics automation — monitors series, fetches issues for Kavita |
 | qBittorrent | 8080 | torrent client, headless. **Off until you set up the VPN** (§ Torrent VPN) |
 | NZBGet | 6789 | Usenet download client (NZB) |
-| FlareSolverr | 8191 | solves Cloudflare challenges for Prowlarr |
+| FlareSolverr | — | solves Cloudflare challenges for Prowlarr; not reachable from the LAN |
 | gluetun | — | Proton VPN tunnel + kill switch, runs together with qBittorrent |
 | Vaultwarden, Syncthing | 8222, 8384 | optional (§ Extras) |
 
@@ -91,8 +91,7 @@ Usenet, skip it.
 ## 3. First-run checklist (order matters)
 
 Work through `http://10.0.0.20:<port>`, soon after the deploy: until you set a
-login, anyone on your LAN can open these apps. FlareSolverr and ErsatzTV have no
-login of their own.
+login, anyone on your LAN can open these apps. ErsatzTV has no login of its own.
 
 Between themselves the containers use service names (`sonarr`, `qbittorrent`,
 `nzbget`…), never `localhost`.

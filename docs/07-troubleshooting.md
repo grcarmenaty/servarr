@@ -71,14 +71,15 @@ the right one: `lsblk -o NAME,SIZE,MODEL,SERIAL`.
 ```bash
 ceph osd out <id>                     # if Ceph has not done it already
 systemctl stop ceph-osd@<id>
-pveceph osd destroy <id> --cleanup    # removes the OSD and wipes what is left
-# swap the physical disk, then:
-bash /root/servarr/scripts/04-create-osds.sh /dev/sdX   # wipes, encrypts, creates
+pveceph osd destroy <id> --cleanup    # removes the OSD and frees its database on the SSD
+# swap the physical disk, then, with the same SSD partition as the other disks
+# (ceph-volume lvm list | grep nvme):
+bash /root/servarr/scripts/04-create-osds.sh /dev/sdX /dev/nvme0n1pN
 ceph config-key dump | grep dm-crypt  # the new disk has a NEW key: save this again
 ```
 
-By hand the create command is `pveceph osd create /dev/sdX --encrypted 1`.
-Without `--encrypted 1` the new disk silently holds your data in plain text.
+Do not leave out the second device: the database would go on the hard disk, and that disk
+then slows down all others. Use the script, not the GUI: without `--encrypted 1` a new disk silently holds your data in plain text.
 
 A dead data disk can go to warranty or the bin, its contents are encrypted. That
 is **not** true for an OS disk (docs/05).
@@ -86,6 +87,37 @@ is **not** true for an OS disk (docs/05).
 Ceph rebuilds the data on its own, which takes hours. The guests keep running.
 If it stops with *backfillfull*, the cluster was above the 55% limit: free space
 or add the replacement disk.
+
+## The SSD with the Ceph databases died
+
+All data disks of that node are lost with it. The other two nodes still have everything,
+but nothing more may fail now.
+
+**It was an SSD of its own**: for *every* OSD of the node run the first three commands above
+(`out`, `stop`, `destroy --cleanup`). Then swap the SSD and create the OSDs again.
+
+**It was the system NVMe**: the whole node has to be installed again. These steps are worked
+out from the documentation and the source code and **have not been tried**. Example for node2:
+
+1. Take its power away. Wait until HA has moved its guests; move the others by hand (docs/06).
+   Copy what you want to keep from `/etc/pve/nodes/node2/`.
+2. On a surviving node, take it out of Ceph and of the cluster:
+   ```bash
+   ceph osd tree                                        # the OSD numbers below node2
+   ceph osd purge <id> --yes-i-really-mean-it           # each of them
+   ceph osd crush remove node2
+   ceph mon remove node2
+   ceph auth del mgr.node2; ceph auth del mds.node2
+   nano /etc/pve/ceph.conf    # remove [mon.node2], [mds.node2] and 10.10.10.12 in mon_host
+   pvecm delnode node2
+   rm -r /etc/pve/nodes/node2                           # only when no guest is left in it
+   ```
+3. New SSD, then for this node only: RUNBOOK Phases 1 to 6, **without** `create` and `init`.
+   Same name, same addresses. Then `05-create-pools.sh` once more, for its MDS.
+   With the fabric (docs/02) the other nodes do not answer on the mesh yet and `join` refuses.
+   Join by hand, then do steps 1, 3 and 4 of the fabric again:
+   `pvecm add 10.0.0.11 --link0 10.0.0.12 --link1 10.10.10.12`
+4. Save the new disk keys (RUNBOOK Phase 6).
 
 ## Everything is slow during a rebuild
 

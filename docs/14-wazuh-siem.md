@@ -39,15 +39,23 @@ bash /root/servarr/scripts/deploy-guest.sh wazuh
 mounts the data disk at `/var/lib/docker`, so Docker's volumes and with them the
 event history are on it. It sets `vm.max_map_count`, clones Wazuh's own
 [single-node deployment](https://documentation.wazuh.com/4.14/deployment-options/docker/wazuh-container.html)
-at the pinned version, generates the certificates and starts the stack. The first
-start takes several minutes.
+at the pinned version, generates passwords and certificates and starts the stack. The
+first start takes several minutes.
 
-**Change the default passwords right away.** The dashboard login is `admin` /
-`SecretPassword`, and it is public. Follow the
-[official procedure](https://documentation.wazuh.com/4.14/deployment-options/docker/changing-default-password.html)
-for the indexer users `admin` and `kibanaserver` and for the API user
-`wazuh-wui`. It edits files in `~/wazuh/wazuh-docker/single-node` in the VM
-(`ssh cloud@10.0.0.26`) and needs a restart.
+**Log in** at `http://siem.home.lan` as `admin`. The password was generated in the VM:
+
+```bash
+ssh cloud@10.0.0.26 grep ADMIN wazuh/.env
+```
+
+Wazuh comes with seven accounts whose passwords are public. Before the first start
+`set-passwords.py` gives the three that are needed random passwords, removes the other four,
+and keeps the ports 9200 and 55000 inside the VM. To change a password later, use the
+[official procedure](https://documentation.wazuh.com/4.14/deployment-options/docker/changing-default-password.html):
+after the first start Wazuh no longer reads them from its files.
+
+On a Wi-Fi you do not trust, open `https://10.0.0.26` instead: `http://` sends the
+password unencrypted.
 
 ## Enroll agents
 
@@ -103,7 +111,7 @@ major version with its own migration guide.
 
 1. In the VM, in `~/wazuh/wazuh-docker/single-node`, follow the
    [official upgrade guide](https://documentation.wazuh.com/4.14/deployment-options/docker/upgrading-wazuh-docker.html).
-   You changed files there when you set the passwords, so put those changes aside
+   The deploy changed files there (the passwords), so put those changes aside
    before the checkout and back afterwards:
 
    ```bash

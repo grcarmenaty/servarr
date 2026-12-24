@@ -103,6 +103,10 @@ else
     log "  skipped (REMOVE_SUBSCRIPTION_NAG=no)"
 fi
 
+# After a power cut Ceph needs a while. Proxmox tries each guest outside HA only
+# once, so give Ceph a head start.
+pvenode config set --startall-onboot-delay 120
+
 echo
 log "Post-install complete on $(hostname)."
 echo "Next: configure the mesh ports with 00-ceph-mesh-network.sh (docs/02-network.md),"

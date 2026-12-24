@@ -2,7 +2,9 @@
 
 Everything this platform runs, with licence, source and website. All of it is
 open source under OSI-approved licences, **except**: Open WebUI (source available,
-with a clause that protects its branding) and, only if you use a graphics card,
+with a clause that protects its branding); Meilisearch, whose Enterprise Edition
+parts are under the Business Source License 1.1 (its core stays MIT, and the
+features used here are the MIT ones); and, only if you use a graphics card,
 NVIDIA's driver (proprietary). Optional outside services are listed at the end.
 
 **The one fix the audit forced:** Redis changed to non-open licenses
@@ -104,7 +106,7 @@ local Redis on the nodes. That is Debian's Redis 8 package, used under the AGPL.
 | SearXNG | private metasearch engine | AGPL-3.0 | [github.com/searxng/searxng](https://github.com/searxng/searxng) | [docs.searxng.org](https://docs.searxng.org) |
 | Taiga | agile project management (kanban/scrum) | MPL-2.0 (back) / AGPL-3.0 (front) | [github.com/taigaio](https://github.com/taigaio) · [taiga-docker](https://github.com/taigaio/taiga-docker) | [taiga.io](https://taiga.io) · [docs](https://docs.taiga.io) |
 | Karakeep | bookmarks / read-it-later, AI tagging | AGPL-3.0 | [github.com/karakeep-app/karakeep](https://github.com/karakeep-app/karakeep) | [karakeep.app](https://karakeep.app) |
-| Meilisearch | search backend (Karakeep) | MIT | [github.com/meilisearch/meilisearch](https://github.com/meilisearch/meilisearch) | [meilisearch.com](https://www.meilisearch.com) |
+| Meilisearch | search backend (Karakeep) | MIT core; BUSL-1.1 (Enterprise Edition parts) | [github.com/meilisearch/meilisearch](https://github.com/meilisearch/meilisearch) | [meilisearch.com](https://www.meilisearch.com) |
 | Mealie | recipes + meal planning | AGPL-3.0 | [github.com/mealie-recipes/mealie](https://github.com/mealie-recipes/mealie) | [mealie.io](https://mealie.io) |
 | Grocy | groceries / chores / household ERP | MIT | [github.com/grocy/grocy](https://github.com/grocy/grocy) | [grocy.info](https://grocy.info) |
 | Homebox | home inventory | AGPL-3.0 | [github.com/sysadminsmedia/homebox](https://github.com/sysadminsmedia/homebox) | [homebox.software](https://homebox.software) |

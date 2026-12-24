@@ -87,12 +87,14 @@ WantedBy=docker.service
 EOF
 cat > /etc/systemd/system/bank-import.service <<EOF
 [Unit]
-Description=Firefly III bank import (docs/10)
+Description=Firefly III daily job and bank import (docs/10)
 After=docker.service
 
 [Service]
 Type=oneshot
 User=${LOGIN_USER}
+# Without this, recurring transactions and automatic budgets never happen.
+ExecStartPre=-/usr/bin/docker exec firefly php artisan firefly-iii:cron
 ExecStart=/bin/bash "${PWD}/bank-import.sh"
 EOF
 cat > /etc/systemd/system/bank-import.timer <<EOF

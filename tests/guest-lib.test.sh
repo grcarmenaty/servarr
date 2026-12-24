@@ -28,6 +28,10 @@ check "still owned by the login user" test "$(stat -c '%U %a' .env)" = "media 60
 cp site.env /tmp/site.ok; printf 'TIMEZONE=UTC\nPW=Tom&Jerry $HOME `id` x\n' > site.env
 for c in timedatectl cloud-init systemctl; do ln -sf _record /tmp/stubs/$c; done
 check "a password in site.env is text, not shell code" bash -c 'source ./guest-lib.sh; SUDO_USER=media guest_init; env_init; [[ "$PW" == "Tom&Jerry \$HOME \`id\` x" && $TIMEZONE == UTC ]] && grep -qxF "PW=$PW" .env'
+check "waits when the daily updates hold the lock" grep -q 'DPkg::Lock::Timeout "[1-9]' /etc/apt/apt.conf.d/90-wait-for-lock
+dpkg-query -s bash > /var/lib/dpkg/updates/0000      # what a power cut in the middle of dpkg leaves
+bash -c 'source ./guest-lib.sh; SUDO_USER=media guest_init' >/dev/null 2>&1
+refute "finishes an interrupted installation" test -e /var/lib/dpkg/updates/0000
 cp /tmp/site.ok site.env
 refute "refuses to run without sudo from a user" in_lib 'SUDO_USER= guest_init'
 refute "refuses without site.env" bash -c 'mv site.env x; source ./guest-lib.sh; guest_init; r=$?; mv x site.env; exit $r'

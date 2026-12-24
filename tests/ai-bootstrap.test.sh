@@ -27,7 +27,13 @@ check "same settings, same checksum: nothing restarts" test "$(sum)" = "$s1"
 echo '# edited' >> haproxy.cfg; boot >/dev/null 2>&1
 check "an edited router config restarts the router" test "$(sum)" != "$s1"
 check "compose uses the checksums" test "$(grep -c '_CONFIG_SUM' docker-compose.yml)" -eq 2
+old="$(grep '^LLAMA_KEY_' .env)"; s1="$(grep '^LLAMA_CONFIG_SUM=' .env)"
+sed -i '/^LLAMA_KEY_AIOPS=/d' .env; : > "$CALLS"; boot >/dev/null 2>&1
 keys="$(grep '^LLAMA_KEY_' .env)"
+check "a deleted key is made new, the other three stay" test "$(sort <(echo "$old") <(echo "$keys") | uniq -d | wc -l)" -eq 3 -a "$(wc -l <<<"$keys")" -eq 4
+check "and the model server restarts with it" test "$(grep '^LLAMA_CONFIG_SUM=' .env)" != "$s1"
+check "images of old versions are removed" called 'docker image prune -af'
+k="$(cat secrets/llama_keys)"
 
 # Open WebUI keeps its own copy of the key
 cat > /tmp/db.py <<'P'
@@ -57,6 +63,13 @@ check "the pin blocks newer drivers" bash -c "printf '%s\n' nvidia-utils-590-ser
 refute "but not our own, whose name also holds a 6.8 kernel" bash -c "echo linux-modules-nvidia-580-server-6.8.0-163-generic | grep -E '$pin'"
 echo boot2 > /tmp/boot; boot > /tmp/out 2>&1; rc=$?
 check "driver still dead after the reboot: stops, no loop" test $rc -eq 1
+printf '#!/bin/sh\n[ -e /tmp/mismatch ] && { echo "Failed to initialize NVML: Driver/library version mismatch"; exit 18; }\n[ -e /tmp/driver-works ] && echo "Tesla P40, 24576 MiB, 580"\n' > /tmp/stubs/nvidia-smi
+touch /tmp/mismatch; boot >/dev/null 2>&1; rc=$?
+check "the driver was updated under the running module: asks for a reboot" test $rc -eq 75
+rm -f /run/reboot-required; hook="$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' /etc/apt/apt.conf.d/52gpu-worker)"
+sh -c "$hook"; check "an automatic driver update requests one too" test -e /run/reboot-required
+rm -f /tmp/mismatch /run/reboot-required; sh -c "$hook"; refute "other updates do not" test -e /run/reboot-required
+check "apt accepts the setting" bash -c "apt-config dump | grep -q 'Automatic-Reboot \"true\"'"
 touch /tmp/driver-works
 refute "driver works, but no keys from the front: stops" boot
 check "and says so" said 'deploy the AI front'
@@ -92,6 +105,8 @@ guard 90; check "90 C: stops the model" called 'docker compose stop'
 check "once" test "$(grep -c 'compose stop' "$CALLS")" -eq 1
 guard 75; refute "75 C: stays off" called 'compose start'
 touch /tmp/up; : > "$CALLS"; guard 90; check "started by a deploy while hot: stopped again" called 'docker compose stop'
+sed -i 's/"compose start"\*) /&[ -e \/tmp\/broken ] \&\& exit 1; /' /tmp/stubs/docker; touch /tmp/broken
+guard 60; check "60 C, but Docker is not ready: tries again later" test -e /tmp/guard; rm /tmp/broken
 guard 60; check "60 C: starts it again" called 'docker compose start'
 : > "$CALLS"; guard "N/A"; refute "an unreadable temperature changes nothing" called compose
 finish

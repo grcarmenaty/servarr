@@ -76,7 +76,8 @@ cat > /tmp/stubs/pvecm <<'S'
 #!/bin/bash
 echo "$FAKE_NODE pvecm $*" >> "$CALLS"
 case "$1" in
-    create|add) touch /tmp/clustered; echo 0 > /tmp/n ;;
+    create|add) [ -n "$JOIN_FAILS" ] && { echo "hostname verification failed"; exit 0; }
+            touch /tmp/clustered /etc/pve/corosync.conf; echo 0 > /tmp/n ;;
     status) [ -e /tmp/clustered ] || exit 2
             n=$(( $(cat /tmp/n) + 1 )); echo $n > /tmp/n
             [ $n -ge 3 ] && echo "Quorate:          Yes" || echo "Quorate:          No" ;;
@@ -90,19 +91,23 @@ echo "$FAKE_NODE pvesh $*" >> "$CALLS"
 S
 printf '#!/bin/bash\n' > /tmp/stubs/sleep
 chmod +x /tmp/stubs/*
-check "cluster: create" bash 02-create-cluster.sh create
+refute "cluster: node1 made new does not start a second cluster" bash -c "echo n | bash 02-create-cluster.sh create"
+check "cluster: create" bash -c "echo y | bash 02-create-cluster.sh create"
 check "cluster: link0 and link1 are node1's own addresses" called 'node1 pvecm create homelab --link0 10.0.0.11 --link1 10.10.10.11$'
 check "cluster: migration pinned to the mesh once quorate" called 'pvesh set /cluster/options --migration type=secure,network=10.10.10.0/24'
 : > /etc/pve/datacenter.cfg; : > "$CALLS"
-check "cluster: re-run" bash 02-create-cluster.sh create
+check "cluster: re-run" bash -c "echo y | bash 02-create-cluster.sh create"
 check "cluster: re-run repairs a missing migration network" called 'pvesh set .*--migration'
-: > "$CALLS"; check "cluster: third run" bash 02-create-cluster.sh create
+: > "$CALLS"; check "cluster: third run" bash -c "echo y | bash 02-create-cluster.sh create"
 refute "cluster: ... leaves an existing setting alone" called pvesh
 rm /tmp/clustered
+rm -f /etc/pve/corosync.conf
+refute "cluster: a failed join is noticed, although pvecm ends with 0" env JOIN_FAILS=1 FAKE_NODE=node3 bash 02-create-cluster.sh join
+check "cluster: ... at once, with a hint" said "docs/04"
 check "cluster: join" env FAKE_NODE=node3 bash 02-create-cluster.sh join
 check "cluster: node3 joins with its own addresses" called 'node3 pvecm add 10.0.0.11 --link0 10.0.0.13 --link1 10.10.10.13$'
 rm /tmp/clustered; : > /etc/pve/datacenter.cfg; : > "$CALLS"
 echo 'CEPH_IPS=()' > cluster.local.env
-check "cluster: works without a mesh" bash 02-create-cluster.sh create
+check "cluster: works without a mesh" bash -c "echo y | bash 02-create-cluster.sh create"
 refute "cluster: ... and then sets no migration network" called migration
 finish

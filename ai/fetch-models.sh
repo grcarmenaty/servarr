@@ -21,7 +21,7 @@ while IFS=$'\t' read -r role name repo rev file bytes sha; do
     have="$(stat -c %s "$part" 2>/dev/null || echo 0)"
     free="$(df --output=avail -B1 "$DIR" | tail -1)"
     if (( bytes - have > free )); then
-        echo "ERROR: $file needs $(( (bytes - have) / 1000000000 )) GB more, but only $(( free / 1000000000 )) GB is free in $DIR" >&2; exit 1
+        echo "ERROR: $file needs $(( (bytes - have) / 1000000000 )) GB more, but only $(( free / 1000000000 )) GB is free in $DIR. Delete a model there that you no longer use" >&2; exit 1
     fi
     echo "==> $name: downloading $file ($(( bytes / 1000000 )) MB)"
     if (( have < bytes )); then

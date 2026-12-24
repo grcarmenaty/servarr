@@ -11,8 +11,9 @@ cat > /tmp/stubs/pveum <<'S'
 echo "$FAKE_NODE pveum $*" >> "$CALLS"
 case "$*" in
   "user list"*) cat /tmp/users 2>/dev/null; true ;;
+  "user token list"*) cat /tmp/tokens 2>/dev/null; true ;;
   "user add"*) echo "\"$3\"" >> /tmp/users ;;
-  "user token add"*) echo "{\"full-tokenid\":\"$4!$5\",\"value\":\"secret\"}" ;;
+  "user token add"*) echo "\"$5\"" >> /tmp/tokens; echo "{\"full-tokenid\":\"$4!$5\",\"value\":\"secret\"}" ;;
 esac
 S
 cat > /tmp/stubs/ssh <<'S'
@@ -46,6 +47,13 @@ refute "no action token in phase 1" test -e $C/etc/aiops/executor.token
 : > "$CALLS"
 check "re-run keeps the token" bash 18-create-aiops-lxc.sh
 refute "no new token" called 'token add'
+touch /etc/pve/nodes/node3/qemu-server/{207,213}.conf; rm /tmp/tokens
+check "restored into a new cluster, which does not know the token" bash 18-create-aiops-lxc.sh
+check "makes a new one" called 'user token add aiops@pve collector'
+check "it watches the AI server and the card that exist now, and no others" python3 -c "
+import configparser; c=configparser.ConfigParser(interpolation=None); c.read('$C/root/aiops.conf'); s=dict(c['services'])
+assert s['ai'] == '207 http://10.0.0.27:8080/health' and s['gpu3'] == '213 http://10.0.0.18:8080/health' and len(s) == 11, s"
+rm /etc/pve/nodes/node3/qemu-server/{207,213}.conf
 refute "phase 2 needs a yes" bash -c 'echo n | bash 18-create-aiops-lxc.sh --enable-actions'
 refute "nothing granted" called 'aiops-exec'
 check "phase 2" bash -c 'echo y | bash 18-create-aiops-lxc.sh --enable-actions'

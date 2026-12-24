@@ -58,11 +58,13 @@ ha_guest "$AI_LXC_ID"      "$AI_NAME (LXC)" "$HA_ENROLL_AI"
 keep_apart() { # keep_apart <rule> <id> <id>
     local rule="$1" a b out
     a="$(sid "$2")"; b="$(sid "$3")"
-    if grep -q "^resource-affinity: ${rule}\$" /etc/pve/ha/rules.cfg 2>/dev/null; then
-        log "rule ${rule}: present"; return
-    fi
     if [[ -z "$a" || -z "$b" ]] || ! in_ha "$a" || ! in_ha "$b"; then
         warn "rule ${rule}: needs both $2 and $3 in HA — run this again later"; return
+    fi
+    # Taking a guest out of HA also takes it out of its rule, which then does nothing.
+    if grep -q "^resource-affinity: ${rule}\$" /etc/pve/ha/rules.cfg 2>/dev/null; then
+        ha-manager rules set resource-affinity "$rule" --resources "$a,$b"
+        log "rule ${rule}: present"; return
     fi
     # Right after the first guest enters HA the manager does not know the nodes
     # yet and refuses the rule ("more resources than available nodes").

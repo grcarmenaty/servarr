@@ -75,9 +75,12 @@ down, devices ask the other.
    | `node3.home.lan` | 10.0.0.13 |
 
    The node entries are more specific than the wildcard, so they win.
-3. *Settings → DNS settings*: choose upstream servers, for example
-   `https://dns.quad9.net/dns-query`.
-4. **Router**: set the DNS servers that DHCP hands out to **10.0.0.5 and
+3. *Settings → DNS*: set **Rate limit** to **0**. The default, 20 requests per
+   second, counts your whole network (10.0.0.x) as *one* client. A few busy devices
+   reach it, and then names fail at random for everybody.
+4. On the same page, choose the upstream servers, for example
+   `https://dns.quad9.net/dns-query`. The default is Cloudflare.
+5. **Router**: set the DNS servers that DHCP hands out to **10.0.0.5 and
    10.0.0.9**, and nothing else. A third public server would sometimes be asked
    instead, and it knows neither your names nor your block lists.
 
@@ -286,22 +289,26 @@ Excluded with `backup=0`, because the content can be downloaded again or is not
 worth restoring: the data disks of servarr (media), wazuh (event history) and ai
 (models).
 
+Not in any backup, so keep them elsewhere (RUNBOOK, Phase 11): the nodes themselves,
+which you install again; the disk keys of Ceph; `cluster.local.env`; the key of the
+backups (below).
+
+**Are the databases safe to copy while they run?** The job takes all disks of a guest at
+the same moment, and in a VM the guest agent first flushes the file systems. A restored
+database starts as after a power cut, which Postgres, MariaDB and SQLite are made for.
+Files and database belong together: always restore the whole guest, not only one of its
+disks.
+
 ### Where to
 
 1. **Proxmox Backup Server** (recommended) on a machine that is *not* part of the
-   cluster: an old PC or mini PC with a 4 TB disk is enough. After the first run
-   it only transfers and stores what changed, so many versions fit. It can check
-   its backups and restore single files.
-   - Install it from the [ISO](https://www.proxmox.com/en/downloads), create a
-     datastore, set a prune schedule (for example 7 daily, 4 weekly, 6 monthly)
-     and a weekly verify job.
-   - In the cluster: *Datacenter → Storage → Add → Proxmox Backup Server*, ID
-     `pbs`. The fingerprint is on the backup server's dashboard.
-   - *Datacenter → Backup → Add*: storage `pbs`, all guests, daily, mode
-     *Snapshot*.
-2. **A NAS**: add its NFS or SMB share under *Datacenter → Storage*, content
-   *Backup*. It works for all nodes, but every run writes a complete copy. Keep 2
-   and plan for 3 times the size above.
+   cluster. It stores what changed, so many versions fit, checks its backups and
+   restores single files. The next section sets it up, also on old hard disks.
+2. **A ready-made NAS**: add its NFS or SMB share under *Datacenter → Storage*, content
+   *Backup*. Every run writes a complete copy, and **they are not encrypted**: whoever has
+   a disk of the NAS has your files and passwords, unless the NAS encrypts. Set
+   *Backup Retention* of the storage to 2, or it fills up: the default keeps
+   everything. Plan for 3 times the size above.
 3. **A USB disk on one node** is only a stopgap. It protects the guests that run
    on *that node* and no others; with the default placement, photos is on node1
    and cloud-data on node2.
@@ -318,12 +325,85 @@ worth restoring: the data disks of servarr (media), wazuh (event history) and ai
    `is_mountpoint` matters: without it, an unplugged disk means that the backups
    fill node1's system disk. In the backup job, set *Node* to node1.
 
-A second copy in another building (a backup server at a relative's, synchronised
-with a *remote sync job*) covers fire and theft.
-
 **CephFS as an extra** is fine for the small guests, to undo a mistake quickly:
 storage `cephfs`, keep-last 1, and leave out 202 and 205. They do not fit next to
 the media (docs/05).
+
+### A backup server from the old hard disks
+
+If SSDs replace the hard disks in the nodes, the old ones can hold the backups.
+
+> The user rights, the encryption, and opening an existing datastore again were tried with
+> Proxmox Backup Server 4.2 in a container. The disks and a job from a cluster were not.
+
+**The machine**
+
+| Part | Needs |
+|---|---|
+| Memory | 4 GB, plus 1 GB for each TB of backup space: 16 GB for the example below |
+| System | a small SSD of its own |
+| Data | **four 3 TB disks as RAIDZ2: about 5.4 TiB, and any two may die.** More 3 TB disks if you have them; the 1 TB ones are not worth their ports and power |
+| Network | 1 GbE: a first copy of 1 TB takes about 3 hours, and so does getting it back |
+
+- Use only disks that `test-disks.sh` calls `GOOD` or `WATCH`; it runs on any Debian. They
+  are old, so keep a spare.
+- **Take a disk out of Ceph first** (docs/07, *Replacing a dead disk*; `--cleanup` also
+  wipes it), one at a time, and wait for `HEALTH_OK` after each. Until Ceph has
+  rebuilt, the disk in your hand is one of your three copies.
+- If the SSDs are there before you build the cluster, put them in right away and make this
+  server first. Otherwise you need another target until the disks are free, such as the
+  USB disk above: **moving to SSDs is not the moment to have no backup.**
+- Hard disks are slow at the many small files of a backup server. Cleaning up and
+  verifying can take many hours. If that bothers you, add a *mirror* of two SSDs as ZFS
+  *special device* when you create the pool. Never a single one: if it dies, the pool is lost.
+
+**On the backup server**, installed from the [ISO](https://www.proxmox.com/en/downloads).
+Give it an address outside the DHCP pool and use a root password of its own.
+
+1. *Administration → Storage / Disks → ZFS → Create*: name `backup`, the four disks,
+   RAIDZ2. It makes the datastore too if you leave *Add as Datastore* on.
+2. In its shell, with your own password. The cluster gets a user that can write and read
+   its backups but **not delete them**. If someone takes over a node, the old backups stay:
+
+   ```bash
+   proxmox-backup-manager user create pve@pbs --password 'CHOOSE-ONE'
+   proxmox-backup-manager acl update /datastore/backup DatastoreBackup --auth-id pve@pbs
+   # what to keep; then really free the space; then check for damage
+   proxmox-backup-manager prune-job create keep --store backup --schedule daily \
+     --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+   proxmox-backup-manager datastore update backup --gc-schedule 'sat 06:00'
+   proxmox-backup-manager verify-job create verify --store backup --schedule 'sun 08:00'
+   proxmox-backup-manager cert info | grep Fingerprint
+   ```
+3. *Configuration → Notifications*: add your mail server and press *Test*. Otherwise
+   nobody tells you about a failed disk or a damaged backup.
+
+**In the cluster**
+
+1. *Datacenter → Storage → Add → Proxmox Backup Server*: ID `pbs`, user `pve@pbs`, the
+   datastore, the fingerprint. Tab *Encryption* → **Auto-generate a client encryption
+   key**. Without it the backups are readable on the old disks, although Ceph encrypts the
+   originals.
+2. **Save the key it shows in a password manager outside the cluster.** The cluster keeps
+   its copy in `/etc/pve/priv/storage/pbs.enc`. If you lose the cluster and have no other
+   copy, *all backups are worthless*.
+3. *Datacenter → Backup → Add*: storage `pbs`, *All*, daily at 03:30 (Immich writes its
+   dump at 02:00), mode *Snapshot*. In *Advanced*, switch on **Fleecing** with storage
+   `vm-pool`. Without it, a guest that writes during its backup waits for these slow disks.
+
+After a restart of a VM the next run reads its whole disk again. It takes longer, but only
+changes are sent.
+
+**A second copy in another building** covers fire and theft. Either a second backup
+server at a relative's with a *sync job*, or a spare 3 TB disk: make it a *removable
+datastore* on the backup server, sync to it once a month, unmount it and take it away. The
+copies stay encrypted.
+
+**If the backup server's system disk dies**: install it again, `zpool import -f backup`, then
+create the datastore on the same path with *Reuse existing datastore*, repeat step 2 and
+enter the new fingerprint in the cluster's storage.
+**If the cluster dies**: add the storage in the new cluster with your saved key (*Upload an
+existing client encryption key*), then continue as in the RUNBOOK, Phase 11.
 
 ### After it runs
 
@@ -344,11 +424,26 @@ are lost. A UPS buys time for a clean shutdown:
 
 - Connect its USB cable to one node and run the NUT server (`apt install nut`)
   there. The other nodes run NUT as clients of it.
-- Let all nodes shut down when the battery is low. Proxmox stops the guests as
-  part of the shutdown. Put the router and the network switch on the UPS too, or
-  the clients never hear the message.
-- Set the BIOS to power on when the mains return (docs/01). The cluster then
-  comes back by itself and starts the guests.
+- **Stop the guests first, then the nodes.** If all nodes just shut down at the same
+  time, the first two take Ceph with them, and the guests that are still stopping on the
+  third hang on their disks. HA also tries to move guests to nodes that are going down too.
+  On any node:
+
+  ```bash
+  ceph osd set noout
+  for s in $(ha-manager config | grep -E '^(vm|ct):'); do ha-manager set "$s" --state stopped; done
+  watch ha-manager status              # wait until all say "stopped"
+  ```
+
+  Stop what is not in HA (Wazuh, GPU workers, desktops) with *Bulk Shutdown* on its
+  node. Then `shutdown -h now` on each node. When all are back and `ceph -s` shows all
+  disks up, run the loop again with `--state started`, and `ceph osd unset noout`.
+- For a real power cut, NUT has to run the same steps by itself when the battery is low.
+  This repo has no script for that yet, and none of this was tried on a real cluster. Put
+  the router and the network switch on the UPS too, or the other nodes never hear the message.
+- Set the BIOS to power on when the mains return (docs/01). After a sudden power cut the
+  cluster comes back by itself and starts the guests. After the shutdown above, the HA
+  guests wait for `--state started`.
 
 Test it once by pulling the plug.
 

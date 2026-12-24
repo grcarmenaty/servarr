@@ -72,6 +72,9 @@ The script
   when it picks a node. Proxmox's default only counts guests;
 - lists guests that are not on their planned node, with the command to move them.
 
+To take a guest out of HA by hand use `ha-manager remove <id> --purge 0`: without
+`--purge 0` it also leaves its rule. Running the script again repairs that.
+
 Run it again after creating guests or changing the `HA_ENROLL_*` values.
 
 When a node dies:

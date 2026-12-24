@@ -67,7 +67,7 @@ disks, and disks that already are an OSD. By hand it would be:
 
 ```bash
 ceph-volume lvm zap /dev/sdb --destroy
-pveceph osd create /dev/sdb --encrypted 1
+pveceph osd create /dev/sdb --encrypted 1     # with an SSD also: --db_dev, --db_dev_size
 ```
 
 **Always give `--encrypted 1`**, also when you add or replace a disk years
@@ -112,6 +112,8 @@ other two nodes still hold everything, but all of this node has to be rebuilt. T
 why the system NVMe is a reasonable place: without it the node is down anyway. Watch its
 wear: `smartctl -a /dev/nvme0n1 | grep -i 'percentage used'`. Consumer SSDs without
 power-loss protection are also noticeably slower at the small writes Ceph makes.
+
+What to do then: docs/07.
 
 Do it from the start. Adding a database later means recreating each disk (docs/07).
 

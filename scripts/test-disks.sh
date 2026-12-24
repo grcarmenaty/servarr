@@ -32,9 +32,9 @@ for d in "${disks[@]}"; do
     smartctl -j -a "$d" > "$work/$(basename "$d").json" 2>/dev/null || true      # its exit code is a bit mask, not an error
 done
 
-python3 - "$work" "$SYSTEM" <<'PY'
+python3 - "$work" "$SYSTEM" "$(lsblk -dno NAME,ROTA | awk '$2 == 1 {print $1}' | tr '\n' ' ')" <<'PY'
 import glob, json, os, sys
-work, system = sys.argv[1], sys.argv[2].split()
+work, system, rotating = sys.argv[1], sys.argv[2].split(), sys.argv[3].split()
 rows, usable = [], []
 for path in sorted(glob.glob(work + "/*.json")):
     dev = "/dev/" + os.path.basename(path)[:-5]
@@ -84,7 +84,9 @@ for path in sorted(glob.glob(work + "/*.json")):
     verdict = "BAD" if bad else "WATCH" if watch else "GOOD"
     if verdict != "BAD" and not nvme and test != "passed": verdict = "UNTESTED"
     rows.append((dev, tb, d.get("model_name", "?"), d.get("serial_number", "?"), hours, test, verdict, bad + watch))
-    if verdict in ("GOOD", "WATCH") and dev not in system and d.get("rotation_rate") and not smr: usable.append(tb)
+    # smartctl gives no rotation rate for the oldest disks: ask the kernel then.
+    hdd = d["rotation_rate"] if "rotation_rate" in d else os.path.basename(dev) in rotating
+    if verdict in ("GOOD", "WATCH") and dev not in system and hdd and not smr: usable.append(tb)
 print(f"\n{'disk':<14}{'TB':>5}  {'model':<26}{'serial':<22}{'hours':>7}  {'surface test':<13}verdict")
 for dev, tb, model, serial, hours, test, verdict, why in rows:
     print(f"{dev:<14}{tb:>5.1f}  {model[:25]:<26}{serial[:21]:<22}{hours if hours is not None else '?':>7}  {test:<13}{verdict}{' (system disk)' if dev in system else ''}")
@@ -93,5 +95,5 @@ print()
 if any(r[6] == "UNTESTED" for r in rows):
     print("UNTESTED: start the surface test with --long, wait, and run this again without it.")
 if usable:
-    print('Hard disks to use here, for OSD_DISKS_TB in cluster.env:  "' + " ".join(f"{t:.0f}" for t in sorted(usable, reverse=True)) + '"')
+    print('Hard disks to use here, for OSD_DISKS_TB in cluster.env:  "' + " ".join(f"{round(t, 1):g}" for t in sorted(usable, reverse=True)) + '"')
 PY

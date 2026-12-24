@@ -28,7 +28,7 @@ waits for its machine to return, unless you add memory (docs/06).
        ┌───────────────┼───────────────┐  1 GbE: home network
    ┌───┴───┐       ┌───┴───┐       ┌───┴───┐
    │ node1 │       │ node2 │       │ node3 │
-   │ 5 disks       │ 5 disks       │ 5 disks + AI
+   │ 6 disks       │ 6 disks       │ 6 disks + AI
    └─┬───┬─┘       └─┬───┬─┘       └─┬───┬─┘
      │   └───────────┘   └───────────┘   │  10 GbE: Ceph, direct cables
      └───────────────────────────────────┘

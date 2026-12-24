@@ -7,6 +7,7 @@ cat > /tmp/stubs/ssh <<'S'
 #!/usr/bin/env bash
 while [[ "$1" == -* ]]; do if [[ "$1" == -o ]]; then shift 2; else shift; fi; done
 host="${1#*@}"; shift; echo "$FAKE_NODE ssh $host $*" >> "$CALLS"
+if [[ -n "${SSH_ERR:-}" ]]; then echo "$SSH_ERR" >&2; exit 255; fi
 mkdir -p "/guests/$host" && cd "/guests/$host" && exec bash -c "$*"
 S
 printf '#!/bin/sh\ncase "$*" in *reboot*) echo "guest reboot" >> $CALLS; exit 0;; esac\nexec "$@"\n' > /tmp/stubs/sudo
@@ -47,5 +48,11 @@ check "then starts the stack" called 'docker compose up -d'
 echo 'exit 3' > $R/ai/bootstrap.sh; : > "$CALLS"
 refute "a failing bootstrap is an error" bash deploy-guest.sh ai
 refute "and nothing is started" called 'docker compose up'
+: > "$CALLS"
+refute "a changed host key stops the deploy" env SSH_ERR='WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!' bash deploy-guest.sh photos
+check "with the command that helps" said 'ssh-keygen -R 10.0.0.25 -f /root/.ssh/known_hosts_guests'
+check "at once, not after 5 minutes" test "$(grep -c ' ssh ' "$CALLS")" -eq 1
+refute "a VM that refuses this node's key" env SSH_ERR='Permission denied (publickey).' bash deploy-guest.sh photos
+check "says so" said 'Permission denied.*try another node'
 refute "unknown name" bash deploy-guest.sh nope
 finish

@@ -107,16 +107,39 @@ cp .env /tmp/env1; check "a re-run works" bash bootstrap.sh; check "and keeps .e
 : > "$CALLS"; vm wazuh
 cat > /tmp/stubs/git <<'EOF'
 #!/bin/bash
-echo "git $*" >> "$CALLS"; mkdir -p "${@: -1}/single-node"; echo "    image: wazuh/wazuh-manager:4.14.6" > "${@: -1}/single-node/docker-compose.yml"
+echo "git $*" >> "$CALLS"; mkdir -p "${@: -1}/single-node"; cp -r /tmp/wz/. "${@: -1}/single-node/"
 EOF
+# The parts of wazuh-docker 4.14 that hold passwords, as upstream ships them.
+mkdir -p /tmp/wz/config/{wazuh_indexer,wazuh_dashboard}
+cat > /tmp/wz/docker-compose.yml <<'EOF'
+    image: wazuh/wazuh-manager:4.14.6
+      - "55000:55000"
+      - INDEXER_PASSWORD=SecretPassword
+      - API_PASSWORD=MyS3cr37P450r.*-
+      - "9200:9200"
+      - INDEXER_PASSWORD=SecretPassword
+      - DASHBOARD_PASSWORD=kibanaserver
+      - API_PASSWORD=MyS3cr37P450r.*-
+EOF
+echo '      password: "MyS3cr37P450r.*-"' > /tmp/wz/config/wazuh_dashboard/wazuh.yml
+{ printf '%s\n' --- _meta: '  type: "internalusers"' ''; for u in admin kibanaserver kibanaro logstash readall snapshotrestore; do printf '%s:\n  hash: "$2y$12$public"\n  backend_roles:\n  - "%s"\n\n' $u $u; done; } > /tmp/wz/config/wazuh_indexer/internal_users.yml
+printf '#!/bin/sh\nread p; echo "x:\\$2y\\$12\\$hash-of-$p"\n' > /tmp/stubs/htpasswd; chmod +x /tmp/stubs/htpasswd
 refute "a failing certificate generator is an error" env FAIL_ON='docker compose -f generate' bash bootstrap.sh
 refute "Wazuh is not started without certificates" called 'docker compose up'
 check "the next run completes" bash bootstrap.sh
+W=wazuh-docker/single-node
+refute "no public password is left" grep -rE 'SecretPassword|MyS3cr37|PASSWORD=kibanaserver|12.public' $W
+refute "the unused accounts are gone" grep -rE '^(kibanaro|logstash|readall|snapshotrestore):' $W
+check "the admin's hash belongs to the password in .env" grep -qF "hash-of-$(sed -n 's/^WAZUH_ADMIN_PASSWORD=//p' .env)\"" $W/config/wazuh_indexer/internal_users.yml
+check "internal ports stay inside" test "$(grep -c '"127.0.0.1:' $W/docker-compose.yml)" -eq 2
+check "passwords are private" test "$(stat -c %a .env wazuh-docker | tr '\n' ' ')" = "600 700 "
+pw="$(cat .env)"
 check "and starts the stack" called 'docker compose up -d'
 check "the data disk is mounted before Docker is installed" test "$(grep -m1 -E 'data_disk|install_docker' "$CALLS")" = "data_disk /var/lib/docker"
 mkdir -p wazuh-docker/single-node/config/wazuh_indexer_ssl_certs; touch wazuh-docker/single-node/config/wazuh_indexer_ssl_certs/root-ca-manager.key
 : > "$CALLS"; sed -i s/4.14.6/4.14.12/ site.env
 check "a re-run works" bash bootstrap.sh
 check "a version change is pointed out, not half applied" said 'Upgrade it by hand'
+check "and the passwords are kept" test "$(cat .env)" = "$pw"
 refute "the certificates are kept" called generate-indexer-certs
 finish

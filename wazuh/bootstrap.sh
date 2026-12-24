@@ -20,7 +20,11 @@ if [[ ! -d wazuh-docker ]]; then
     rm -rf wazuh-docker.part
     git clone -q -c advice.detachedHead=false -b "v${WAZUH_VERSION}" --depth 1 \
         https://github.com/wazuh/wazuh-docker.git wazuh-docker.part
-    chown -R "$LOGIN_USER:$LOGIN_USER" wazuh-docker.part
+    log "Replacing Wazuh's public default passwords (they are in .env here)"
+    apt-get install -y -q apache2-utils
+    python3 set-passwords.py wazuh-docker.part/single-node .env
+    chown -R "$LOGIN_USER:$LOGIN_USER" wazuh-docker.part .env
+    chmod 700 wazuh-docker.part                    # the passwords are also in its files
     mv wazuh-docker.part wazuh-docker
 elif ! grep -q "wazuh-manager:${WAZUH_VERSION}\$" wazuh-docker/single-node/docker-compose.yml; then
     warn "cluster.env asks for Wazuh ${WAZUH_VERSION}, but another version is deployed. Upgrade it by hand: docs/14-wazuh-siem.md"
@@ -35,4 +39,4 @@ fi
 
 log "Starting Wazuh (the first start takes several minutes)"
 docker compose up -d
-log "Wazuh is starting → http://siem.${DOMAIN}. Change the default passwords now: docs/14-wazuh-siem.md"
+log "Wazuh is starting → http://siem.${DOMAIN}. User admin, password: grep ADMIN ~/wazuh/.env in this VM"

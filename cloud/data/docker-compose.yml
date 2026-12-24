@@ -53,6 +53,8 @@ services:
     environment:
       SEARXNG_BASE_URL: http://search.${DOMAIN}/
       SEARXNG_SECRET: ${SEARXNG_SECRET}
+      # Without a contact, Wikipedia, Wikidata and OpenStreetMap stay switched off
+      SEARXNG_CONTACT_URL: http://search.${DOMAIN}/
     ports:
       - "8083:8080"
     volumes:
@@ -173,6 +175,7 @@ services:
       ADMIN_PASSWORD: ${ARCHIVEBOX_ADMIN_PASSWORD}
       PUBLIC_INDEX: "False"
       PUBLIC_SNAPSHOTS: "False"
+      SAVE_ARCHIVE_DOT_ORG: "False"    # the default sends every address to archive.org
     ports:
       - "8090:8000"
     volumes:
@@ -358,7 +361,7 @@ services:
       CAN_POST_AUTOIMPORT: "true"
       IMPORT_DIR_ALLOWLIST: /import
     ports:
-      - "8081:8080"
+      - "0.0.0.0:8081:8080"    # IPv4 only, like db: the firewall rule covers no IPv6
     volumes:
       - ${CONFIG_ROOT}/firefly-importer/keys:/keys:ro
       - ${CONFIG_ROOT}/firefly-importer/import:/import

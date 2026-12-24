@@ -66,7 +66,7 @@ The size fields in the same *Options* window, and our values:
 
 | Parameter | Meaning | Our value |
 |-----------|---------|-----------|
-| `hdsize` | how much of the disk Proxmox uses at all | **NVMe size − 250** if the Ceph databases go on it too, and at least 220. Otherwise default (whole disk) |
+| `hdsize` | how much of the disk Proxmox uses at all | **NVMe size − 250** if the Ceph databases go on it too, and at least 200. Otherwise default (whole disk) |
 | `swapsize` | swap LV size (GiB) | **8** — explicit, predictable |
 | `maxroot` | max size of the root (`/`) LV | default (installer picks sanely) |
 | `minfree` | space left unallocated in the VG (snapshots/growth) | default |
@@ -74,11 +74,12 @@ The size fields in the same *Options* window, and our values:
 
 Note on `maxvz`/`local-lvm`: guests live on Ceph, so `local-lvm` stays
 empty at first. **Keep it**: the models of a Tesla P40 go there later
-(docs/18), 80 GB per card.
+(docs/18), 80 GB for the card of this node.
 
 Note on `hdsize`: it cannot be made smaller later without installing again, so decide
 now where the databases go (docs/05, *The databases on an SSD*). A 500 GB NVMe
-is enough for everything: 250 for Proxmox and the models, 250 for the databases.
+is enough for everything. The installer shows it as about 465 (GiB): 215 for Proxmox and the
+models, 250 for the databases.
 
 ### 3. Localization
 
@@ -176,7 +177,8 @@ filter.ID_NET_NAME = "enp3s0"    # ← the 1 GbE NIC name/match
 [disk-setup]
 filesystem = "ext4"
 lvm.swapsize = 8
-disk-list = ["sda"]              # ← the OS disk; or use filter.ID_MODEL
+lvm.hdsize = 215                 # ← its size − 250, if the Ceph databases go on it
+disk-list = ["nvme0n1"]          # ← the OS disk; or use filter.ID_MODEL
 ```
 
 Prepare with:

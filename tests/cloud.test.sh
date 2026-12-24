@@ -44,6 +44,20 @@ check "every variable in the compose files is one that bootstrap or cluster.env 
         done
     done'
 
+check "the ports that db-firewall.sh guards are IPv4 only" bash -c '
+    for p in 5432 6379 8081; do grep -qE "^ +- \"0\.0\.0\.0:$p:" /repo/cloud/data/docker-compose.yml || { echo "$p"; exit 1; }; done'
+check "ArchiveBox does not send addresses to archive.org" grep -q 'SAVE_ARCHIVE_DOT_ORG: "False"' /repo/cloud/data/docker-compose.yml
+check "SearXNG has the contact that Wikipedia requires" grep -q 'SEARXNG_CONTACT_URL: http' /repo/cloud/data/docker-compose.yml
+# status.php after an upgrade that was cut off, and of a good server
+cat > /tmp/health.py <<'PY'
+import yaml, subprocess
+test = yaml.safe_load(open("/repo/cloud/app/docker-compose.yml"))["services"]["nextcloud"]["healthcheck"]["test"][1]
+def ok(m, u): return subprocess.run(["sh", "-c", test.replace("curl -fsS http://localhost/status.php",
+    'echo \'{"installed":true,"maintenance":%s,"needsDbUpgrade":%s,"version":"35.0.4.3"}\'' % (m, u))]).returncode == 0
+assert ok("false", "false") and not ok("true", "true") and not ok("false", "true")
+PY
+check "a half-finished Nextcloud upgrade is not healthy" python3 /tmp/health.py
+
 echo "- cloud-data"
 put data cloud-data cloud-data
 check "bootstrap runs" bash bootstrap.sh
@@ -68,6 +82,7 @@ refute "no role is a superuser" grep -qi SUPERUSER /tmp/sql
 check "Guacamole's tables are loaded" grep -q "CREATE TABLE guacamole_user" /tmp/sql
 check "logs are rotated" grep -q max-size /etc/docker/daemon.json
 check "the firewall rules start with Docker" called 'systemctl enable cloud-db-firewall'
+check "Firefly's own daily job runs" grep -q "firefly-iii:cron" /etc/systemd/system/bank-import.service
 check "the bank import has a timer" called 'systemctl enable --now bank-import.timer'
 
 echo "- cloud-data again, after edits"

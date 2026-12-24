@@ -57,7 +57,10 @@ afterwards, run it again; it picks up the missing keys.
 
 It checks: nodes, quorum, Ceph health, HA state, disks' SMART status, storage and
 root disk space, stopped guests, services that do not answer, age of backups,
-guests in no backup job, failed tasks and pending updates.
+guests in no backup job, failed tasks and pending updates. The services are the core
+containers except WireGuard, Nextcloud, Jellyfin, the AI server and each P40 worker. The last
+two are on the list only if they existed when script 18 last ran. Watch the rest with Uptime
+Kuma (docs/09).
 
 Subscribe to the topic `cluster` in the ntfy app (docs/09). Reports are kept in
 `/var/lib/aiops/reports/`.

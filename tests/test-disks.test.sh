@@ -17,14 +17,15 @@ def disk(tb=1, hours=30000, a=None, test="passed", life=None, **kw):
     return {**d, **kw}
 D = {"sda": disk(3), "sdb": disk(3, a={197: 8}), "sdc": disk(a={5: 4}), "sdd": disk(test=None), "sde": disk(test="running"),
      "sdf": disk(test="failed"), "sdg": disk(life=100), "sdh": disk(hours=70000), "sdi": disk(trim={"supported": True}), "sdj": disk(a={199: 900}),
-     "sdk": disk(smart_status={"passed": False}), "nvme0n1": {"model_name": "N", "serial_number": "S", "nvme_total_capacity": 500 * 10**9,
+     "sdk": disk(smart_status={"passed": False}), "sdm": disk(0.5, rotation_rate=None), "sdn": disk(0.24, rotation_rate=0), "nvme0n1": {"model_name": "N", "serial_number": "S", "nvme_total_capacity": 500 * 10**9,
      "smart_status": {"passed": True}, "nvme_smart_health_information_log": {"critical_warning": 0, "percentage_used": 12, "media_errors": 0}}}
+del D["sdm"]["rotation_rate"]      # an old disk: smartctl leaves it out
 for k, v in D.items(): json.dump(v, open(f"/tmp/{k}.j", "w"))
 open("/tmp/sdl.j", "w").write("{}")
 P
 python3 /tmp/mk.py
 printf '#!/bin/bash\necho "smartctl $*" >> $CALLS; f=/tmp/$(basename "${@: -1}").j; [[ $1 == -j ]] && cat $f; exit 4\n' > /tmp/stubs/smartctl
-printf '#!/bin/bash\ncase "$*" in "-dnpo NAME,TYPE") for f in /tmp/*.j; do b=${f##*/}; echo "/dev/${b%%.j} disk"; done; echo "/dev/zram0 disk"; echo "/dev/sr0 rom" ;; -nrspo*) echo "/dev/nvme0n1 disk" ;; esac\n' > /tmp/stubs/lsblk
+printf '#!/bin/bash\ncase "$*" in "-dnpo NAME,TYPE") for f in /tmp/*.j; do b=${f##*/}; echo "/dev/${b%%.j} disk"; done; echo "/dev/zram0 disk"; echo "/dev/sr0 rom" ;; -nrspo*) echo "/dev/nvme0n1 disk" ;; "-dno NAME,ROTA") printf "sda 1\\nsdm 1\\nsdn 0\\n" ;; esac\n' > /tmp/stubs/lsblk
 printf '#!/bin/bash\necho /dev/mapper/pve-root\n' > /tmp/stubs/findmnt; chmod +x /tmp/stubs/*
 v() { grep "^/dev/$1 " /tmp/check.out | grep -qE "$2"; }
 run() { bash test-disks.sh > /tmp/check.out 2>&1; }
@@ -45,11 +46,11 @@ is "cable errors are not the disk's fault" sdj 'WATCH$'
 is "the disk says it is failing" sdk 'BAD$'
 is "no health data" sdl 'UNKNOWN$'
 is "the system disk is marked" nvme0n1 '12% worn +GOOD \(system disk\)$'
-if grep -qF 'cluster.env:  "3 1 1 1"' /tmp/check.out; then pass "proposes only good hard disks, without SMR"; else flunk "proposal: $(tail -1 /tmp/check.out)"; fi
+if grep -qF 'cluster.env:  "3 1 1 1 0.5"' /tmp/check.out; then pass "proposes only good hard disks, without SMR, with one that hides its speed"; else flunk "proposal: $(tail -1 /tmp/check.out)"; fi
 refute "nothing was started" called 'smartctl -t'
 refute "no command that can write" called '(^| )(dd|badblocks|wipefs|mkfs)[ .]'
 bash test-disks.sh --long > /tmp/check.out 2>&1
-check "--long starts the test in every disk" test "$(grep -c 'smartctl -t long' "$CALLS")" -eq 13
+check "--long starts the test in every disk" test "$(grep -c 'smartctl -t long' "$CALLS")" -eq 15
 refute "other arguments are refused" bash test-disks.sh --wipe
 
 echo "- what the disks mean for the plan"

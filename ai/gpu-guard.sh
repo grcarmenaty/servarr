@@ -21,7 +21,8 @@ while true; do
         touch "$FLAG"; docker compose stop -t 5 llama
     elif (( t <= START_AT )) && [[ -e "$FLAG" ]]; then
         echo "card at ${t} C: starting the model again"
-        rm -f "$FLAG"; docker compose start llama
+        # Forget our stop only when it worked: Docker may not be ready yet.
+        docker compose start llama && rm -f "$FLAG"
     fi
     sleep "$PAUSE"
 done

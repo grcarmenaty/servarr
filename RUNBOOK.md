@@ -59,7 +59,8 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
    shows no picture without a graphics card, so you may have to move one from node to
    node.
 6. **An external backup target**: a second machine for Proxmox Backup Server, a NAS,
-   or at least a USB disk. You need it in Phase 11, before you put real data in.
+   or at least a USB disk. You need it in Phase 11, before you put real data in. If SSDs
+   will replace the hard disks: build the backup server from the old disks first (docs/09).
 
 **Checkpoint 0**: `validate-repo.sh` says ALL CHECKS PASSED.
 
@@ -100,6 +101,7 @@ options are explained in docs/03.
 you change something in the repo:
 
 ```bash
+export COPYFILE_DISABLE=1            # a Mac otherwise adds "._" files that break the checks
 for ip in 10.0.0.11 10.0.0.12 10.0.0.13; do
   tar -cf - --exclude=.git . | ssh root@$ip 'mkdir -p /root/servarr && tar -xf - -C /root/servarr'
 done
@@ -128,7 +130,8 @@ bash test-disks.sh                   # 8 hours later: the verdicts
 ```
 
 Replace or leave out what is `BAD`, move disks so that all nodes have about the same, write
-the result into `OSD_DISKS_TB` in `cluster.env` and run `validate-repo.sh` (docs/00). You can
+the result into `OSD_DISKS_TB` in `cluster.env` on your PC, run `validate-repo.sh` (docs/00) and
+copy the repo to the nodes again. You can
 do Phases 4 and 5 while the disks are being tested.
 
 ## Phase 4: 10 GbE mesh
@@ -157,7 +160,8 @@ bash 02-create-cluster.sh create     # node1
 bash 02-create-cluster.sh join       # node2, and when that is done, node3
 ```
 
-`join` asks you to confirm a fingerprint and for node1's root password.
+`join` asks you to confirm a fingerprint and for node1's root password. If it says
+*hostname verification failed*, the repair is in docs/04; then run `join` again.
 
 **Recommended, and only now, before Ceph**: turn the plain mesh into the fabric
 (docs/02, step 3). With the plain mesh one dead cable can freeze all storage; the
@@ -261,7 +265,7 @@ first visitor. Do these the same day.
 | 6 | Nextcloud, Firefly, Paperless and the household apps; **change the default logins** | docs/10 |
 | 7 | Media apps, in the order given. Torrents stay off until you add your Proton key | docs/08 |
 | 8 | Immich: first account becomes admin | docs/11 |
-| 9 | Wazuh: change the passwords, then install the agents | docs/14 |
+| 9 | Wazuh: log in with the generated password, install the agents | docs/14 |
 | 10 | Home Assistant: reserve 10.0.0.21 for it in the router, restart it, create your account, trust the proxy | docs/09 |
 | 11 | Remote desktops, Forgejo account, Taiga: optional | docs/15, 09, 10 |
 
@@ -311,9 +315,11 @@ Copies on `cephfs` are convenient but die with the cluster, so they do not count
    ```
 4. Store outside the cluster, in a password manager that does *not* run on it:
    - the root password and the disk keys from Phase 6;
+   - the encryption key of the backups and the root password of the backup server (docs/09).
+     Without that key every backup is lost together with the cluster;
    - the `.env` files of the VMs. *Any node* prints them:
      ```bash
-     for g in media@10.0.0.20 cloud@10.0.0.{22,23,24,25,27}; do
+     for g in media@10.0.0.20 cloud@10.0.0.{22..27}; do
        echo "### $g"
        ssh -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$g" 'tail -n +1 ~/*/.env'
      done
@@ -323,9 +329,12 @@ Copies on `cephfs` are convenient but die with the cluster, so they do not count
 
 **When you need a backup for real**: `pct restore <id> <name> --storage vm-pool` for a
 container, `qmrestore <name> <id> --storage vm-pool` for a VM, with the guest's own ID.
-If the old one still exists, stop it, take it out of HA (`ha-manager remove ct:<id>` or
-`vm:<id>`) and delete it first. If the whole cluster is lost, repeat Phases 1–7, add the
-backup storage, restore each guest on its planned node, then do Phases 10 and 12.
+If the old one still exists, take it out of HA first (`ha-manager remove ct:<id> --purge 0`, or
+`vm:<id>`), stop it and delete it. Without `--purge 0` the rule that keeps cloud1 and cloud2, or
+the two AdGuards, on different nodes loses one of the pair for good. Run `20-enable-ha.sh` after
+the restore. If the whole cluster is lost, repeat Phases 1–7, add the
+backup storage with your saved encryption key, restore each guest on its planned node,
+then do Phases 10, 12 and 13.
 The restored VMs do not know the SSH keys of the new nodes: log in from your PC and add
 the lines of a node's `/root/.ssh/authorized_keys` to theirs, or `deploy-guest.sh` cannot
 get in.
@@ -420,6 +429,58 @@ bash 27-add-p40.sh                   # after the reboot: creates and starts the 
 - [ ] A backup from outside the cluster was restored
 - [ ] The router forwards only UDP 51820
 - [ ] Keys and passwords are stored outside the cluster
+
+## Repairs
+
+### One guest, made new
+
+This **deletes everything in it**, also its data disk. For cloud-data and photos restore a backup
+instead (Phase 11). Example: cloud1. On the node where it runs now:
+
+```bash
+ha-manager remove vm:203 --purge 0   # keeps the rule for the pair
+qm stop 203 && qm destroy 203
+```
+
+Then its create script on its planned node, and `deploy-guest.sh cloud1` and `20-enable-ha.sh` on any
+node. If the deploy complains about the SSH host key, run the command it prints.
+
+### A node whose system disk died
+
+Its Ceph databases are gone too, so all its data disks have to be filled again. The other two nodes
+hold everything: **do not restart either of them until this is done.** Example: node3. (The cluster
+steps were tried with real Proxmox packages, the Ceph steps were not.)
+
+1. *node1* (or node2, if node1 died). Move Wazuh first if it was on the dead node (docs/06, *Starting
+   a guest by hand*). A GPU worker is lost: delete its file in `/etc/pve/nodes/node3/qemu-server/`.
+   ```bash
+   pvecm delnode node3                              # "Could not kill node" is normal
+   ceph osd tree                                    # note the numbers under node3
+   ceph osd purge <number> --yes-i-really-mean-it   # once for each of them
+   ceph osd crush remove node3
+   ceph mon remove node3
+   pveceph mds destroy node3
+   nano /etc/pve/ceph.conf                          # remove [mon.node3], and its address after mon_host
+   ```
+2. *Your PC*: `ssh-keygen -R 10.0.0.13`. Then Phases 2, 3 and 4 for the new node, with the same name
+   and address as before.
+3. *The new node* joins through one that lives. Not with `02-create-cluster.sh`: on node1 that would
+   start a second cluster, and with the fabric its ping test cannot work yet.
+   ```bash
+   pvecm add 10.0.0.11 --link0 10.0.0.13 --link1 10.10.10.13     # living node, own LAN, own mesh
+   ```
+   If the others use the fabric, do docs/02, step 3 on this node now.
+4. *The new node*: Phase 6 without `init`. The script says how to clear the old data disks. Then
+   `05-create-pools.sh` (it adds what is missing), and save the disk keys again.
+5. Wait for `HEALTH_OK`, which takes hours. Then run `20-enable-ha.sh`, and Phase 12 without the
+   firewall on this node.
+6. The guests do not know the new node's SSH key. *node1*:
+   ```bash
+   for g in media@10.0.0.20 cloud@10.0.0.{22..27}; do
+     grep root@node3 /etc/pve/priv/authorized_keys |
+       ssh -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$g" 'cat >> .ssh/authorized_keys'
+   done
+   ```
 
 **In your calendar**: the Proton key expires after a year (docs/08). Updates for
 nodes and apps, monthly (docs/09). A test restore, twice a year.

@@ -62,6 +62,8 @@ create)
         log "cluster already exists:"; pvecm status; wait_quorum; pin_migration; exit 0
     fi
     preflight
+    confirm "Is this the first build? If other nodes already form a cluster, this would start a second one: answer no and see RUNBOOK, Repairs." \
+        || die "nothing changed"
     log "Creating cluster '${CLUSTER_NAME}' (corosync links: $(link_args 0))"
     # shellcheck disable=SC2046
     pvecm create "${CLUSTER_NAME}" $(link_args 0)
@@ -85,7 +87,8 @@ join)
     [[ -n "$IDX" ]] || die "hostname $(hostname) not in NODE_NAMES (cluster.env)"
     log "Joining cluster via ${FIRST_IP} (you'll be asked for its root password)"
     # shellcheck disable=SC2046
-    pvecm add "${FIRST_IP}" $(link_args "$IDX")
+    pvecm add "${FIRST_IP}" $(link_args "$IDX") || true       # it can fail with exit code 0, so look
+    [[ -f /etc/pve/corosync.conf ]] || die "the join failed, see the message above. 'hostname verification failed': docs/04"
     wait_quorum
     pvecm status
     ;;

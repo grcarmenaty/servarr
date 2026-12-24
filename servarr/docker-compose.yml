@@ -171,6 +171,8 @@ services:
     restart: unless-stopped
     image: rommapp/romm:5.5.2
     container_name: romm
+    # as root, uploaded ROMs could not be deleted or moved over SMB
+    user: "${PUID:-1000}:${PGID:-1000}"
     depends_on:
       romm-db:
         condition: service_healthy
@@ -235,10 +237,10 @@ services:
     restart: unless-stopped
     image: ghcr.io/flaresolverr/flaresolverr:latest
     container_name: flaresolverr
+    # No published port: it has no login, and is a browser that opens any
+    # address for whoever asks. Prowlarr reaches it as http://flaresolverr:8191.
     environment:
       TZ: ${TZ:-Etc/UTC}
-    ports:
-      - "8191:8191"
 
   # ── optional: name them in COMPOSE_PROFILES in .env (docs/08) ──────────
   unpackerr: # extracts rar'd torrents so imports never stall

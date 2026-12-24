@@ -47,6 +47,16 @@ if [[ -n "$(lsblk -no MOUNTPOINT "$DISK" | tr -d '[:space:]')" ]]; then
     die "$DISK has mounted partitions — unmount first if you really mean it"
 fi
 
+# Database volumes without tags belong to no OSD: ceph-volume tags them before it writes
+# anything. An interrupted or failed run leaves them behind, and they fill the SSD.
+drop_unused_dbs() {
+    local lv
+    for lv in $(lvs --noheadings --separator '|' -o lv_name,lv_tags -S "vg_name=$1" | awk -F'|' '{gsub(/ /, "", $1)} $1 ~ /^osd-db-/ && $2 == "" {print $1}'); do
+        log "Removing ${lv}, an empty database left by a run that failed"
+        lvremove -y "$1/$lv"
+    done
+}
+
 # ── the database device: every check before anything is wiped ─────────────
 rotating() { grep -q 1 <<<"$(lsblk -dno ROTA "$1")"; }
 if [[ -n "$DB_DEV" ]]; then
@@ -63,10 +73,11 @@ if [[ -n "$DB_DEV" ]]; then
     fi
     vg="$(pvs --noheadings -o vg_name "$DB_DEV" 2>/dev/null | tr -d ' ' || true)"
     if [[ "$vg" == ceph-* ]]; then                  # already serves other disks
+        drop_unused_dbs "$vg"
         free_gb="$(vgs --noheadings --units g --nosuffix -o vg_free "$vg" | awk '{print int($1)}')"
-    elif [[ -n "$vg" || -n "$(blkid -p "$DB_DEV" 2>/dev/null)" || "$(lsblk -nro NAME "$DB_DEV" | wc -l)" -ne 1 ]]; then
+    elif [[ -n "$vg" || -n "$(wipefs "$DB_DEV" 2>&1)" || "$(lsblk -nro NAME "$DB_DEV" | wc -l)" -ne 1 ]]; then
         lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT "$DB_DEV"
-        die "$DB_DEV is not empty and holds no Ceph databases — refusing to use it"
+        die "$DB_DEV is not empty and holds no Ceph databases — refusing to use it. If nothing on it matters: wipefs -a $DB_DEV"
     else
         free_gb=$(( $(blockdev --getsize64 "$DB_DEV") / 1024**3 - 1 ))
     fi
@@ -83,6 +94,13 @@ if [[ -n "$DB_DEV" ]]; then echo; echo "Database: ${db_gb} GB on ${DB_DEV} (${fr
 echo
 confirm "WIPE ${DISK} and create a Ceph OSD on it?" || die "aborted"
 
+# pveceph takes a partition of type "Linux LVM" for one that already has a volume
+# group, and then fails after the disk is wiped. So make the group here.
+if [[ -n "$DB_DEV" && -z "$vg" ]]; then
+    vg="ceph-$(cat /proc/sys/kernel/random/uuid)"
+    vgcreate "$vg" "$DB_DEV"
+fi
+
 log "Zapping ${DISK}"
 ceph-volume lvm zap "$DISK" --destroy
 
@@ -94,7 +112,10 @@ else
     log "Creating OSD on ${DISK}"
 fi
 if [[ -n "$DB_DEV" ]]; then OSD_OPTS+=(--db_dev "$DB_DEV" --db_dev_size "$db_gb"); fi
-pveceph osd create "$DISK" "${OSD_OPTS[@]}"
+if ! pveceph osd create "$DISK" "${OSD_OPTS[@]}"; then
+    if [[ -n "$DB_DEV" ]]; then drop_unused_dbs "$vg" || true; fi
+    die "the OSD was not created — see the messages above. You can run this again"
+fi
 
 if [[ -n "${OSD_MEMORY_TARGET}" ]]; then
     log "Setting osd_memory_target=${OSD_MEMORY_TARGET} (cluster-wide)"

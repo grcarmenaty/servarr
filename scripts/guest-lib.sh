@@ -27,6 +27,11 @@ guest_init() {
     # First boot runs a package upgrade that holds the apt lock.
     if command -v cloud-init >/dev/null; then cloud-init status --wait >/dev/null || true; fi
     timedatectl set-timezone "$TIMEZONE"
+    # The daily updates start soon after a boot and hold the same locks: wait for them.
+    echo 'DPkg::Lock::Timeout "900";' > /etc/apt/apt.conf.d/90-wait-for-lock
+    systemctl stop apt-daily.service 2>/dev/null || true      # only downloads; apt would not wait for this one
+    # Left by a power cut in the middle of an installation. apt refuses to work until it is done.
+    if [[ -n "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ]]; then dpkg --force-confold --configure -a || true; fi
     apt-get update -q
     apt-get install -y -q ca-certificates curl openssl xfsprogs qemu-guest-agent unattended-upgrades
     systemctl start qemu-guest-agent || true

@@ -49,6 +49,7 @@ assert q["depends_on"]["gluetun"] == {"condition": "service_healthy", "restart":
 assert g["environment"]["PORT_FORWARD_ONLY"] == "on"    # P2P servers, also without port forwarding
 n = S[".no-vpn"]["qbittorrent"]                   # listens on the port that is published
 assert f'{n["environment"]["TORRENTING_PORT"]}:6881' in n["ports"] and n["environment"]["TORRENTING_PORT"] == "6881"
+assert "ports" not in S[""]["flaresolverr"]       # has no login
 assert "healthcheck" not in g                     # the image has the right one
 assert "qbittorrent" in g["networks"]["default"]["aliases"]
 assert S[""]["romm"]["volumes"][-1].split()[0].endswith("media/roms:/romm/library/roms")
@@ -56,7 +57,7 @@ for n in S:                                       # apps that convert their data
     for name, s in S[n].items():
         if name in "gluetun jellyfin audiobookshelf kavita seerr ersatztv romm romm-db vaultwarden recyclarr".split():
             assert not s["image"].endswith(":latest"), name
-for name, dirs in {"audiobookshelf": 2, "recyclarr": 1}.items():
+for name, dirs in {"audiobookshelf": 2, "recyclarr": 1, "romm": 4}.items():
     assert S[""][name]["user"]
 PY
 
@@ -69,7 +70,7 @@ check "values from cluster.env" test "$(val DOMAIN) $(val LAN_CIDR) $(val TZ)" =
 check "PUID is the login user" test "$(val PUID)" = 1001
 refute "no placeholder is left" grep -n CHANGE-ME .env
 check ".env is private" test "$(stat -c '%a %U' .env)" = "600 media"
-for d in $C/audiobookshelf $C/audiobookshelf-metadata $C/recyclarr $C/kapowarr $C/qbittorrent/qBittorrent $D/sync $D/media/roms $D/cache/jellyfin; do
+for d in $C/audiobookshelf $C/audiobookshelf-metadata $C/recyclarr $C/kapowarr $C/romm/config $C/romm/assets $C/qbittorrent/qBittorrent $D/sync $D/media/roms $D/cache/jellyfin; do
     check "$d belongs to media" owner "$d" media
 done
 check "Seerr's folder belongs to uid 1000" owner $C/seerr other

@@ -41,6 +41,13 @@ check "docs/03 names every BIOS setting of RUNBOOK Phase 1" none < <(
 check "docs/17: reports from local-stock ask the port for other models" \
     grep -qE '^\| Use the original model.*GPU_MODELS.*8081' docs/17-ai-maintenance.md
 
+# Meilisearch ships Enterprise-Edition parts under BUSL-1.1 (not OSI), so the
+# catalog must not label it plain MIT, and the intro's exception list must name it.
+check "docs/12: Meilisearch is marked BUSL, not plain MIT" \
+    grep -qE '^\| Meilisearch .*BUSL' docs/12-software-catalog.md
+check "docs/12: the OSI-exception note (intro) names Meilisearch" \
+    bash -c "sed -n '1,7p' docs/12-software-catalog.md | grep -qi Meilisearch"
+
 last() { grep -nF -- "$1" RUNBOOK.md | tail -1 | cut -d: -f1; }
 check "RUNBOOK: HA runs again after the last guest is created" \
     test "$(last 'bash 20-enable-ha.sh')" -gt "$(last '18-create-aiops-lxc.sh')"

@@ -51,8 +51,8 @@ own "$CONFIG" "$DATA" "$DATA"/{media,torrents,usenet,cache,sync} \
     "$DATA"/torrents/{movies,tv,music,audiobooks,books,comics} \
     "$DATA"/usenet/{intermediate,completed} \
     "$DATA"/cache/{jellyfin,ersatztv,romm} \
-    "$CONFIG"/{audiobookshelf,audiobookshelf-metadata,kapowarr,recyclarr,qbittorrent,nzbget} \
-    "$CONFIG"/qbittorrent/qBittorrent
+    "$CONFIG"/{audiobookshelf,audiobookshelf-metadata,kapowarr,recyclarr,qbittorrent,nzbget,romm} \
+    "$CONFIG"/qbittorrent/qBittorrent "$CONFIG"/romm/{config,assets}
 install -d -o 1000 -g 1000 "$CONFIG/seerr"      # Seerr always runs as uid 1000
 
 # ── First configs of the download clients ────────────────────────────────

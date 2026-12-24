@@ -184,5 +184,10 @@ cd ~/ai && sudo bash low-idle-power.sh          # "remove" undoes it
 - **"BAR" errors** in the VM's `dmesg`: *Above 4G Decoding* is off. If it is on, run
   `qm set 212 --args '-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=65536'` on the node and
   restart the VM.
-- **`nvidia-smi` fails after a kernel update**: `uname -r` must match a package in
+- **Updates of the driver and kernel** install themselves. The worker then reboots itself,
+  between about 6 and 7 in the morning, because the driver does not work until it does. The
+  others answer meanwhile. You may get an alert, and *resolved* 15 minutes later.
+- **A worker is stopped after a power cut**: Proxmox tries to start it only once, for about two
+  minutes, and its system disk needs Ceph. If Ceph took longer, run `qm start 212` on its node.
+- **`nvidia-smi` fails after such a reboot**: `uname -r` must match a package in
   `dpkg -l 'linux-modules-nvidia-580*'`. If not, `sudo apt full-upgrade` and reboot.

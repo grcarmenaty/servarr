@@ -38,6 +38,7 @@ check "ha: memory-aware scheduler" called 'pvesh set /cluster/options --crs ha=s
 check "ha: both rules exist, after waiting for the HA manager" test "$(wc -l < $H/rules.cfg)" -eq 2
 : > "$CALLS"; check "ha: re-run" bash 20-enable-ha.sh
 refute "ha: ... changes nothing" called 'ha-manager (add|remove|rules add)'
+check "ha: ... but completes the rules, in case a guest had left one" called 'ha-manager rules set resource-affinity nextcloud-apart --resources vm:203,vm:204'
 rm $H/rules.cfg; echo "tags: provisioning" > $N/node2/qemu-server/204.conf; sed -i /vm:204/d $H/res
 check "ha: a half-created cloud2 does not stop the script" bash 20-enable-ha.sh
 check "ha: ... only its rule waits" bash -c "grep -q dns-apart $H/rules.cfg && ! grep -q nextcloud-apart $H/rules.cfg"

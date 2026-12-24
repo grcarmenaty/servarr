@@ -78,7 +78,8 @@ contains both. Try a restore before you delete photos from your phones.
 - **Update**, in `~/photos` in the VM (`ssh cloud@10.0.0.25`):
   `docker compose pull && docker compose up -d`. This stays within the major
   version in `.env` (`IMMICH_VERSION`).
-- **New major version**: read the
+- **New major version**: first update the app on all phones; an old app
+  may not work with a newer server. Then read the
   [release notes](https://github.com/immich-app/immich/releases) and make a backup.
   In `~/photos`, rename `docker-compose.yml` and set the new `IMMICH_VERSION` in
   `.env`. Then run `deploy-guest.sh photos` again: it fetches the current compose

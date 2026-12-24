@@ -245,7 +245,7 @@ Three ways in:
   [phone apps](https://github.com/paperless-ngx/paperless-ngx/wiki/Related-Projects)
 - put files into `/mnt/clouddata/paperless/consume` on cloud-data, for example
   from a network scanner
-- by mail: *Settings → Mail*
+- by mail: *Mail* in the menu on the left
 
 English, German, French, Italian and Spanish are built in. Set the one to use in
 `PAPERLESS_OCR_LANGUAGE`; two at once is `spa+eng`. Install others with
@@ -276,7 +276,7 @@ results, without accounts or tracking.
 | BookStack | `wiki.home.lan` | household wiki | ⚠ log in as `admin@admin.com` / `password`, change both at once |
 | Homebox | `inventory.home.lan` | home inventory | register, then set `HOMEBOX_ALLOW_REGISTRATION=false` |
 | FreshRSS | `rss.home.lan` | news reader | go through the setup page at once: whoever opens it first becomes admin |
-| ArchiveBox | `archive.home.lan` | local copies of web pages | user `admin`, password `ARCHIVEBOX_ADMIN_PASSWORD` in `.env` |
+| ArchiveBox | `archive.home.lan` | local copies of web pages; nothing is sent to archive.org | user `admin`, password `ARCHIVEBOX_ADMIN_PASSWORD` in `.env` |
 | Element | `https://element.home.lan` | family chat (Matrix) | see below |
 
 ⚠ Four apps start with a published default password: **Mealie, Grocy, BookStack
@@ -369,8 +369,19 @@ files.
 
 5. Then start cloud2 with the same version: `bash deploy-guest.sh cloud2`.
 
-If an upgrade fails, read `docker logs nextcloud` on cloud1. There is no
-downgrade: the way back is the backup of VM 202 and the old version number.
+If an upgrade is interrupted, by a power cut for example, Nextcloud stays in
+maintenance mode and does not continue by itself. The deploy of cloud1 then ends
+with "nextcloud is unhealthy" after about 20 minutes. Leave cloud2 off and finish
+the upgrade on cloud1:
+
+```bash
+docker exec -u www-data nextcloud php occ upgrade
+docker exec -u www-data nextcloud php occ maintenance:mode --off
+```
+
+Then deploy cloud1 again, which also starts the background jobs, and go on with
+step 5. If `occ upgrade` fails, read `docker logs nextcloud`. There is no downgrade: the way
+back is the backup of VM 202 and the old version number.
 
 ## If you ever need more
 

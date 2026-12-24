@@ -23,6 +23,14 @@ Package: /nvidia.*-(59[0-9]|[6-9][0-9][0-9])(-|$)/ /nvidia.*-open(-|$)/
 Pin: release *
 Pin-Priority: -1
 EOF
+    # Security updates replace the driver's programs at once, but its kernel module only
+    # at a reboot. Until then nvidia-smi fails: gpu-guard is blind, and the model cannot
+    # be started again. So this VM reboots itself after such an update, in the early morning.
+    cat > /etc/apt/apt.conf.d/52gpu-worker <<'EOF'
+Unattended-Upgrade::Automatic-Reboot "true";
+DPkg::Post-Invoke { "if timeout 20 nvidia-smi 2>&1 | grep -q mismatch; then touch /run/reboot-required; fi"; };
+EOF
+    if grep -q mismatch <<<"$(nvidia-smi 2>&1 || true)"; then exit "$REBOOT_NEEDED"; fi
     if ! nvidia-smi >/dev/null 2>&1; then
         if [[ -f /var/lib/ai-driver-installed && "$(cat /var/lib/ai-driver-installed)" != "$(cat /proc/sys/kernel/random/boot_id)" ]]; then
             dmesg | grep -iE 'nvidia|nvrm' | tail -15 >&2 || true
@@ -114,4 +122,7 @@ if [[ "$GUEST_NAME" == gpu* && "$model" != local-dense ]]; then
     log "Can this disk keep up with the model's lookup table?"
     python3 table-speed.py /mnt/models/gguf || warn "see 'The disk under the lookup table' in docs/18"
 fi
+# The images of earlier versions, or a few updates fill the system disk. The running
+# version stays: Docker keeps every image that a container uses.
+docker image prune -af >/dev/null || warn "could not remove old images"
 log "Bootstrap done"

@@ -50,6 +50,9 @@ forgejo = ${CORE_LXC_IDS[6]} http://${CORE_LXC_IPS[6]}:3000/
 nextcloud1 = ${CLOUD_APP_VMIDS[0]} http://${CLOUD_APP_IPS[0]}:8080/status.php
 nextcloud2 = ${CLOUD_APP_VMIDS[1]} http://${CLOUD_APP_IPS[1]}:8080/status.php
 jellyfin = ${SERVARR_VMID} http://${SERVARR_IP}:8096/health"
+for id in "$AI_VMID" "$AI_LXC_ID"; do    # through the router, so a card or the CPU model must answer
+    if [[ -n "$(guest_conf "$id")" ]]; then services+=$'\n'"ai = ${id} http://${AI_IP}:8080/health"; fi
+done
 for i in "${!GPU_VMIDS[@]}"; do          # only the workers that exist by now
     if [[ -n "$(guest_conf "${GPU_VMIDS[$i]}")" ]]; then
         services+=$'\n'"${GPU_NAMES[$i]} = ${GPU_VMIDS[$i]} http://${GPU_IPS[$i]}:8080/health"
@@ -84,11 +87,13 @@ new_token() { # new_token <user> <name> <file>: a fresh secret, the old one stop
     [[ -s "$3" ]] || die "could not create the API token $1!$2"
 }
 pve_user aiops@pve "Maintenance agent, read-only (docs/17)"
-if ! in_ct test -s /etc/aiops/collector.token; then
+# A container restored into a new cluster has a token file that Proxmox does not know.
+if ! in_ct test -s /etc/aiops/collector.token \
+    || ! grep -q '"collector"' <<<"$(pveum user token list aiops@pve --output-format json)"; then
     new_token aiops@pve collector "$work/collector"
     put "$work/collector" /etc/aiops/collector.token
-    in_ct chown aiops:aiops /etc/aiops/collector.token
 fi
+in_ct chown aiops:aiops /etc/aiops/collector.token
 # A token with privilege separation gets the overlap of both, so both need it.
 pveum acl modify / --users aiops@pve --roles PVEAuditor
 pveum acl modify / --tokens 'aiops@pve!collector' --roles PVEAuditor

@@ -152,7 +152,8 @@ One file per model in `ai/models/`. Each line is an option of
   form (docs/17 depends on that), and reads the model's lookup table from disk
   instead of filling 11.5 GB of memory in each node.
 - **Pinned versions.** The images named `cuda12` still support the P40; the
-  CUDA 13 ones do not. Before raising `b13642` in both compose files, check that a
+  CUDA 13 ones do not. Before raising `b13642` (same number in both compose files and in
+  `scripts/core/provision-ai-lxc.sh`), check that a
   `server-cuda12-…` tag exists for the new build. Plan newer cards before 2028.
 
 ## Alternative for the front: LXC
@@ -171,7 +172,9 @@ container restarts when it moves to another node, a VM keeps running.
 |------|------|
 | Which card is up | `http://10.0.0.27:8404` |
 | Status and logs | in the VM, in `~/ai`: `docker compose ps`, `docker compose logs -f llama` |
-| Update | change the versions in the repo, then `deploy-guest.sh ai`, `gpu1`, `gpu2`, `gpu3` |
+| Update | change the versions in the repo and copy it to the nodes. Then `deploy-guest.sh ai`, and the same for each worker. Each deploy removes the images of versions that no longer run |
+| Update HAProxy | it follows version 3.2 without a fixed number. In the front's VM, in `~/ai`: `docker compose pull router && docker compose up -d` |
+| Replace an API key | in the front's VM delete its line (`LLAMA_KEY_...`) from `~/ai/.env`. Then `deploy-guest.sh ai` (in the LXC: `/opt/ai/.env`, then script 17), the same for each worker, and `18-create-aiops-lxc.sh` on every node. If it was the `HASS` key, enter the new one in Home Assistant |
 | More speed and heat numbers | in a card's VM: `cd ~/ai && sudo python3 measure.py` |
 
 ### Troubleshooting
@@ -180,7 +183,8 @@ container restarts when it moves to another node, a VM keeps running.
   `gpu_main` and `gpu_other`, and is green in one of them. One that is green in neither is
   still loading, too hot (`journalctl -u gpu-guard` in its VM) or failing
   (`docker compose logs llama` there).
-- **401**: the keys are in `~/ai/.env` of the front; deploy `ai` again, then the cards.
+- **401**: the front and a card, or a program, have different keys. Deploy `ai` again, then the
+  cards, then run script 18 (*Replace an API key* above).
 - **The chat page loads but never answers**: open it as `chat.home.lan` or
   `10.0.0.27:3000`. Other addresses are refused, to protect your chats.
 - Problems with a card itself: docs/18.
