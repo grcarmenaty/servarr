@@ -1,102 +1,87 @@
 #!/usr/bin/env bash
-# Setup inside the AI VM (docs/16). CPU-only by default (single pass).
-# If a GPU is passed through to this VM, it becomes two-pass:
-#
-#   sudo bash bootstrap.sh     # GPU present: installs driver → asks reboot
-#   sudo bash bootstrap.sh     # (GPU only) second pass after the reboot
-#
-# Idempotent either way.
+# Set up the AI VM (docs/16). Run through scripts/deploy-guest.sh ai, which
+# also reboots the VM and calls this again when it exits with code 75.
+# Safe to re-run; re-run it after changing AI_PROFILE.
 
-set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
+source ./guest-lib.sh
+guest_init
+env_init
 
-log() { echo -e "\e[1;32m==>\e[0m $*"; }
-die() { echo -e "\e[1;31mERROR:\e[0m $*" >&2; exit 1; }
-[[ $EUID -eq 0 ]] || die "run with sudo"
+GPU_PACKAGES=(linux-modules-nvidia-580-server-generic nvidia-headless-no-dkms-580-server
+              nvidia-utils-580-server libnvidia-gl-580-server)
 
-DATA_DISK="${1:-/dev/sdb}"
-DATA_MOUNT="/mnt/models"
-LOGIN_USER="${SUDO_USER:-cloud}"
-export DEBIAN_FRONTEND=noninteractive
+setup_gpu() {
+    apt-get install -y -q pciutils
+    lspci -d 10de: | grep -q . || die "AI_PROFILE=${AI_PROFILE} but this VM has no NVIDIA card — on ${AI_PROFILE}'s node run 16-create-ai-vm.sh again"
+    [[ "$(. /etc/os-release && echo "$ID")" == ubuntu ]] || die "the GPU profiles need the Ubuntu VM that 16-create-ai-vm.sh creates"
 
-HAS_GPU=false
-if lspci 2>/dev/null | grep -qi nvidia; then HAS_GPU=true; fi
+    # 580 is the last driver for these cards. 590 and newer do not know them.
+    cat > /etc/apt/preferences.d/nvidia-580 <<'EOF'
+Package: /nvidia.*-(59[0-9]|[6-9][0-9][0-9])(-|$)/
+Pin: release *
+Pin-Priority: -1
+EOF
+    if ! nvidia-smi >/dev/null 2>&1; then
+        if [[ -f /var/lib/ai-driver-installed && "$(cat /var/lib/ai-driver-installed)" != "$(cat /proc/sys/kernel/random/boot_id)" ]]; then
+            dmesg | grep -iE 'nvidia|nvrm' | tail -15 >&2 || true
+            die "the NVIDIA driver is installed and the VM was rebooted, but nvidia-smi still fails (messages above; docs/16, Troubleshooting)"
+        fi
+        log "Installing the NVIDIA 580 driver and the kernel it was built for"
+        apt-get -y -q full-upgrade
+        apt-get install -y -q --no-install-recommends "${GPU_PACKAGES[@]}"
+        cat /proc/sys/kernel/random/boot_id > /var/lib/ai-driver-installed
+        exit "$REBOOT_NEEDED"
+    fi
+    log "GPU: $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader)"
 
-# ── GPU pass (only when a card is passed through) ────────────────────────
-if $HAS_GPU && { ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi >/dev/null 2>&1; }; then
-    log "GPU detected: installing the NVIDIA driver (Debian non-free)"
-    sed -i 's/^Components: main.*/Components: main contrib non-free non-free-firmware/' \
-        /etc/apt/sources.list.d/debian.sources
-    apt-get update
-    apt-get install -y linux-headers-amd64 nvidia-driver firmware-misc-nonfree
-    echo
-    log "Driver installed. REBOOT NOW (sudo reboot), then run bootstrap.sh again."
-    exit 0
-fi
-$HAS_GPU && log "GPU ready: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)" \
-         || log "No GPU — CPU inference setup (the default; docs/16)"
-
-# ── Model disk ───────────────────────────────────────────────────────────
-[[ -b "$DATA_DISK" ]] || die "data disk ${DATA_DISK} not found"
-ROOT_DISK="/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -n1)"
-[[ "$DATA_DISK" != "$ROOT_DISK" ]] || die "${DATA_DISK} is the OS disk"
-if ! blkid "$DATA_DISK" >/dev/null 2>&1; then
-    log "Formatting ${DATA_DISK} as XFS"
-    apt-get update && apt-get install -y xfsprogs
-    mkfs.xfs "$DATA_DISK"
-fi
-UUID="$(blkid -s UUID -o value "$DATA_DISK")"
-grep -q "$UUID" /etc/fstab || {
-    mkdir -p "$DATA_MOUNT"
-    echo "UUID=${UUID} ${DATA_MOUNT} xfs defaults,noatime 0 2" >> /etc/fstab
-}
-mountpoint -q "$DATA_MOUNT" || { systemctl daemon-reload; mount "$DATA_MOUNT"; }
-mkdir -p "$DATA_MOUNT"/{ollama,whisper,piper} /opt/ai/config
-
-# ── Docker ───────────────────────────────────────────────────────────────
-if ! command -v docker >/dev/null 2>&1; then
-    log "Installing Docker"
-    apt-get update
-    apt-get install -y ca-certificates curl gnupg
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
-https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-        > /etc/apt/sources.list.d/docker.list
-    apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
-fi
-usermod -aG docker "$LOGIN_USER" 2>/dev/null || true
-
-# ── NVIDIA container toolkit (GPU only) ──────────────────────────────────
-if $HAS_GPU && ! command -v nvidia-ctk >/dev/null 2>&1; then
-    log "Installing nvidia-container-toolkit"
-    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-        | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-    curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-        | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-        > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-    apt-get update
-    apt-get install -y nvidia-container-toolkit
+    if ! command -v nvidia-ctk >/dev/null; then
+        log "Installing the NVIDIA container toolkit"
+        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+            | gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+        echo "deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/amd64 /" \
+            > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        apt-get update -q
+        apt-get install -y -q nvidia-container-toolkit
+    fi
     nvidia-ctk runtime configure --runtime=docker
     systemctl restart docker
-fi
 
-# ── Environment ──────────────────────────────────────────────────────────
-if [[ ! -f .env ]]; then
-    cp .env.example .env
-    chown "$LOGIN_USER:$LOGIN_USER" .env
-fi
+    # The P40 may draw 250 W. This cap costs little speed and much less heat.
+    if [[ "$AI_PROFILE" == p40 ]]; then
+        cat > /etc/systemd/system/gpu-power-limit.service <<'EOF'
+[Unit]
+Description=Limit the GPU to 150 W
+After=multi-user.target
 
-echo
-log "Bootstrap done. Next (as ${LOGIN_USER}, after re-login for docker group):"
-if $HAS_GPU; then
-    echo "  docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d"
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nvidia-smi -pl 150
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable --now gpu-power-limit.service
+    fi
+}
+
+install_docker
+if [[ "$AI_PROFILE" == cpu ]]; then
+    env_set COMPOSE_FILE docker-compose.yml
 else
-    echo "  docker compose up -d"
+    setup_gpu
+    env_set COMPOSE_FILE docker-compose.yml:docker-compose.gpu.yml
 fi
-echo "  docker exec ollama ollama pull qwen3:8b      # first model (docs/16 size table)"
-echo
-echo "First browser visit to http://chat.home.lan → CREATE YOUR ACCOUNT"
-echo "(first account = admin), then ENABLE_SIGNUP=false in .env + up -d again."
+
+setup_data_disk /mnt/models
+mkdir -p /mnt/models/{gguf,whisper,piper} /opt/ai/open-webui
+chown "$LOGIN_USER:$LOGIN_USER" /mnt/models/gguf
+
+for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS WEBUI_SECRET_KEY; do env_secret "$key" 48; done
+install -d -m 700 secrets
+printf '%s\n' "$(env_get LLAMA_KEY_WEBUI)" "$(env_get LLAMA_KEY_AIOPS)" "$(env_get LLAMA_KEY_HASS)" > secrets/llama_keys
+chmod 600 secrets/llama_keys
+
+bash fetch-models.sh local-main
+log "Bootstrap done"

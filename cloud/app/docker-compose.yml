@@ -1,44 +1,55 @@
-# Nextcloud app server — runs identically on cloud1 AND cloud2
-# (docs/10-cloud-stack.md). All state is external: code+config+data on NFS
-# from cloud-data, database in its Postgres, sessions/locks in its Redis —
-# so both instances serve the same Nextcloud and Caddy load-balances them.
-#
-# The cron container runs on cloud1 only (bootstrap.sh sets
-# COMPOSE_PROFILES=cron there).
+# Nextcloud server: the same file runs on cloud1 and cloud2
+# (docs/10-cloud-stack.md). Nothing is stored here: code, config and files are
+# on NFS from cloud-data, the database and the sessions are there too. So both
+# servers are the same Nextcloud, and Caddy spreads the requests.
+
+x-nextcloud: &nextcloud
+  image: nextcloud-smb:local
+  restart: unless-stopped
+  # create_host_path: without the NFS mount this must fail, not start empty
+  volumes:
+    - { type: bind, source: /mnt/nextcloud/html, target: /var/www/html, bind: { create_host_path: false } }
+    - { type: bind, source: /mnt/nextcloud/data, target: /var/www/html/data, bind: { create_host_path: false } }
+  environment:
+    POSTGRES_HOST: ${CLOUDDATA_IP}
+    POSTGRES_DB: nextcloud
+    POSTGRES_USER: nextcloud
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    REDIS_HOST: ${CLOUDDATA_IP}
+    REDIS_HOST_PASSWORD: ${REDIS_PASSWORD}
+    # Only used by the very first start, which installs Nextcloud
+    NEXTCLOUD_ADMIN_USER: admin
+    NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD}
+    # Read on every request (nextcloud/site.config.php)
+    NEXTCLOUD_TRUSTED_DOMAINS: cloud.${DOMAIN} ${CLOUD1_IP} ${CLOUD2_IP} ${NEXTCLOUD_EXTRA_DOMAINS}
+    TRUSTED_PROXIES: ${CADDY_IP}
+    OVERWRITECLIURL: http://cloud.${DOMAIN}
+    PHP_UPLOAD_LIMIT: 16G
+    PHP_MEMORY_LIMIT: 1G
+    APACHE_BODY_LIMIT: "0"    # otherwise Apache stops uploads at 1 GB
 
 services:
   nextcloud:
+    <<: *nextcloud
     build: ./nextcloud
-    image: nextcloud-smb:local
     container_name: nextcloud
-    restart: unless-stopped
-    environment:
-      POSTGRES_HOST: ${CLOUDDATA_IP}
-      POSTGRES_DB: nextcloud
-      POSTGRES_USER: nextcloud
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      REDIS_HOST: ${CLOUDDATA_IP}
-      REDIS_HOST_PASSWORD: ${REDIS_PASSWORD}
-      NEXTCLOUD_ADMIN_USER: ${NEXTCLOUD_ADMIN_USER}
-      NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD}
-      NEXTCLOUD_TRUSTED_DOMAINS: ${NEXTCLOUD_TRUSTED_DOMAINS}
-      TRUSTED_PROXIES: ${CADDY_IP}
-      PHP_UPLOAD_LIMIT: 16G
-      PHP_MEMORY_LIMIT: 1G
     ports:
       - "8080:80"
-    volumes:
-      - /mnt/nextcloud/html:/var/www/html
-      - /mnt/nextcloud/data:/var/www/html/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/status.php | grep -q '\"installed\":true'"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 20m    # the first install and an upgrade copy everything over NFS
+      start_interval: 5s
 
+  # Background jobs, on cloud1 only (bootstrap.sh sets COMPOSE_PROFILES there).
+  # Same environment as above: it must take the same Redis file locks.
   nextcloud-cron:
+    <<: *nextcloud
     profiles: ["cron"]
-    image: nextcloud-smb:local
     container_name: nextcloud-cron
-    restart: unless-stopped
     entrypoint: /cron.sh
     depends_on:
-      - nextcloud
-    volumes:
-      - /mnt/nextcloud/html:/var/www/html
-      - /mnt/nextcloud/data:/var/www/html/data
+      nextcloud:
+        condition: service_healthy

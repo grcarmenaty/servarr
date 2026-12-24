@@ -1,191 +1,183 @@
 # 06 — VMs, Live Migration, and High Availability
 
-With the cluster and Ceph in place, this is the payoff: VMs whose disks
-live everywhere, move anywhere, and survive a node dying.
+Guest disks live on Ceph, so every node can run every guest. This page covers
+where guests go, what happens when a node dies, and how much fits.
 
-## Creating VMs on Ceph
+## Creating the guests
 
-Create VMs as usual (*Create VM* in the GUI) with two deliberate choices:
+The scripts `10`–`18` create them on `vm-pool`. Run each one **on every
+node**: `GUEST_NODE` in `cluster.env` says which guest belongs where, and each
+script only creates the ones planned for its node.
 
-- **Disk → Storage: `vm-pool`** (the Ceph RBD storage). This is what
-  makes migration and HA possible.
-- **CPU type**: `host` gives best performance, but if your three scrap
-  boxes have different CPU generations (or Intel + AMD mixed), use
-  `x86-64-v2-AES` so live migration works between them.
+| Node | Guests |
+|------|--------|
+| node1 | servarr, Home Assistant, cloud1, photos, adguard, kuma, aiops |
+| node2 | cloud-data, cloud2, caddy, wireguard, adguard2, ntfy, forgejo |
+| node3 | wazuh, AI server (moves with `AI_PROFILE`, docs/16) |
 
-Container templates and ISOs are best kept on `cephfs` storage so
-they're visible from every node.
+For VMs you make yourself:
 
-Qemu guest agent: install `qemu-guest-agent` in every Linux VM and
-enable it in VM *Options* — clean shutdowns and IP display in the GUI.
+- **Storage: `vm-pool`**, with *Discard* on, so deleted data is given back.
+- **CPU type**: `host` is only safe for live migration when all three CPUs are
+  the same model. Otherwise use `x86-64-v3` or `x86-64-v2-AES`. For the
+  scripts, set `VM_CPU_TYPE` in `cluster.env` before creating guests.
+- Install `qemu-guest-agent` in the VM and enable it under *Options*: clean
+  shutdowns, and the IP address shows in the GUI.
+- Keep ISO images on `cephfs`, so every node sees them.
 
-## Live migration
+## Moving guests
 
-With disks on Ceph, migration only copies RAM:
-
-```bash
-qm migrate <vmid> node2 --online
-```
-
-or right-click the VM → *Migrate*. Migration traffic is pinned to the
-10 GbE mesh (`migration:` line in `/etc/pve/datacenter.cfg`, set by
-`02-create-cluster.sh`), so even a big-RAM VM moves in seconds.
-Use it to empty a node before hardware maintenance:
+Only memory is copied, over the 10 GbE mesh:
 
 ```bash
-# drain node3 (run from any node)
-ha-manager crm-command node-maintenance enable node3   # HA-managed guests move off
-# migrate remaining non-HA guests by hand, then reboot/fix node3
-ha-manager crm-command node-maintenance disable node3
+ha-manager migrate vm:200 node2               # a guest that HA manages
+qm migrate 206 node2 --online                 # a VM without HA, on its own node
+pct migrate 109 node2 --restart               # a container without HA
 ```
+
+Containers cannot move while running: they restart on the other node, which
+takes a few seconds. Or right-click the guest → *Migrate*.
+
+**Before you work on a node** (updates, hardware):
+
+```bash
+ha-manager crm-command node-maintenance enable node3    # HA guests move away
+# move or shut down the guests without HA, then reboot or repair node3
+ha-manager crm-command node-maintenance disable node3   # they move back
+```
+
+One node at a time, and wait for `HEALTH_OK` in `ceph -s` before the next. If
+you just reboot a node without this, its guests stop and start again with it.
 
 ## High availability
 
-HA = "if the node running this VM dies, start it on a survivor."
-Requires: 3-node quorum ✔ and shared storage ✔ — you have both.
-
-Enable per VM: *Datacenter → HA → Add*, select the VM, request state
-`started`. CLI:
+HA means: if the node that runs a guest dies, another node starts it. It is a
+restart, not a seamless takeover.
 
 ```bash
-ha-manager add vm:100 --state started
+bash /root/servarr/scripts/20-enable-ha.sh      # any node, any time
 ```
 
-What happens when node2 dies:
+The script
 
-1. Its HA VMs go down with it (this is restart-HA, not fault-tolerance —
-   expect ~2–3 minutes of downtime, not zero).
-2. After ~1 minute of lost heartbeat, node2 is fenced (it self-resets via
-   watchdog if it's half-alive — this is why HA needs working quorum).
-3. The HA manager starts the VMs on node1/node3.
+- puts all guests of `cluster.env` under HA, wherever they run, **except** those
+  with `HA_ENROLL_WAZUH=no` / `HA_ENROLL_AI=no` and guests with a passed-through
+  GPU. If one of those is under HA, it is taken out;
+- adds two rules: cloud1 and cloud2, and adguard and adguard2, never share a node.
+  In a fresh cluster this can take a minute or two, until the HA manager is up;
+- sets the HA scheduler to `static`, so it compares the guests' configured memory
+  when it picks a node. Proxmox's default only counts guests;
+- lists guests that are not on their planned node, with the command to move them.
 
-Practical rules:
+Run it again after creating guests or changing the `HA_ENROLL_*` values.
 
-- Only HA-enable VMs that matter (router-adjacent services, home
-  automation…). Every HA VM must fit in the **spare** RAM of the
-  surviving nodes — don't HA-protect more RAM than `(total − largest
-  node)` can hold.
-- Don't HA-enable VMs with local resources (USB devices, PCI
-  passthrough, local disks) — they can't start elsewhere.
-- Test it once for real: `echo b > /proc/sysrq-trigger` on a node (hard
-  reset) and watch *Datacenter → HA* do its thing. Better to learn its
-  timing now than during a real failure.
+When a node dies:
 
-## Backups (Ceph replication is not a backup)
+1. Its guests are gone with it.
+2. After about a minute without contact the node counts as lost. If it is still
+   half alive, its watchdog resets it, so a guest never runs twice.
+3. The other nodes start its HA guests. Expect 2–3 minutes in total, plus the
+   time each service needs to boot. Measure it in the drill (RUNBOOK Phase 10).
+4. **When the node returns, the guests stay where they are.** Move them back with
+   the commands that `20-enable-ha.sh` prints. Otherwise the next failure starts
+   from two full nodes and an empty one.
 
-Replication survives hardware death, not `rm -rf`, ransomware in a VM,
-or a bad `ceph` command. Set up *Datacenter → Backup* with a schedule to
-storage **outside the Ceph pool** — a USB disk on one node, an NFS box,
-or (best) a small Proxmox Backup Server VM/host with its datastore on a
-non-Ceph disk.
+Do not put VMs with PCI passthrough or local disks under HA: they cannot start
+anywhere else.
 
-## Suggested layout for a media-server cluster
+### What each service loses when a node dies
 
-| Guest | Type | Storage | HA? |
-|-------|------|---------|-----|
-| AdGuard, Caddy, WireGuard, Uptime Kuma (`docs/09`) | LXC ×4 | vm-pool | yes |
-| Home Assistant OS (`docs/09`) | VM | vm-pool | yes |
-| **servarr VM** — Jellyfin + *arrs + downloader (`docs/08`) | VM | vm-pool (root + media data disk) | yes |
-| Playground / test VMs | VM | vm-pool | no |
+| Service | Redundancy | Outage |
+|---------|-----------|--------|
+| Ceph storage, Proxmox cluster | 3 copies, 3 votes | all disks pause for up to about half a minute, then normal; degraded until the node is back |
+| DNS (adguard, adguard2) | 2, on different nodes, both handed out by DHCP | none, some lookups take a few seconds longer |
+| Nextcloud (cloud1, cloud2) | 2, on different nodes | that pause plus seconds, **if** the node ran only the app server. 2–3 min or more if it also ran Caddy or cloud-data |
+| cloud-data (databases, files, household apps) | HA restart | 2–3 min + startup of ~27 containers |
+| servarr, Home Assistant, photos | HA restart | 2–3 min + startup |
+| Caddy — **every `*.home.lan` address** — WireGuard, Kuma, ntfy, Forgejo, aiops | HA restart | about 2 min |
+| Wazuh, AI server | none by default | until the node returns, or you start them by hand (below) |
+| AI server or desktop with a GPU | none | until its node returns |
 
-The whole media stack — server, *arrs, downloads, and the library
-itself — lives in the servarr VM on Ceph-backed disks, so any node can
-run it and HA moves it freely. Everything above is created by scripts
-`10`–`13`.
+With the planned placement, losing node1 leaves Nextcloud running; losing node2
+takes it down for a few minutes, because Caddy and cloud-data are there.
 
-## Cluster-wide HA policy
+## Starting a guest by hand after its node died
 
-`scripts/20-enable-ha.sh` enrolls **every** guest into HA and adds
-anti-affinity rules so the redundant pairs never share a node. What
-"highly available" then actually means, per service:
+For guests without HA (Wazuh, AI). `qm start` on another node fails with
+*Configuration file … does not exist*, because the guest still belongs to the
+dead node.
 
-| Service | Redundancy | Node dies → outage |
-|---------|-----------|--------------------|
-| Nextcloud app tier | 2 instances, ≠ nodes, load-balanced | **none** (seconds of health-check lag) |
-| DNS (AdGuard ×2) | 2 instances, ≠ nodes, both in DHCP | **none** (clients use the second resolver) |
-| Ceph storage | 3-way replication | none (degraded until healed) |
-| Proxmox cluster | 3-node quorum | none |
-| cloud-data (DB/NFS) | HA restart | ~2–3 min (Nextcloud stalls, resumes) |
-| Jellyfin / *arrs / HAOS | HA restart | ~2–3 min |
-| Caddy, WireGuard, Kuma, ntfy, Forgejo | HA restart | ~1–2 min (LXCs restart fast) |
-| Wazuh, AI assistant | **manual restart** (HA opt-out, docs/06 capacity) | down until you start it on a survivor (minutes) — flip `HA_ENROLL_*` after adding RAM |
-| desktop VMs / AI VM *with* GPU | none — pinned by PCI passthrough | down until their node returns (docs/15/16) |
+1. **Make sure the dead node is really off.** Pull its power cord. If it is only
+   cut off from the network, the guest may still be running there, and two copies
+   writing to one disk destroy it.
+2. Check that a surviving node has room: `free -g`.
+3. On that node:
 
-The restart tier is a genuine limit of single-instance software, not of
-the cluster: Jellyfin, Home Assistant, and Postgres can't run
-active-active without heavyweight machinery. A self-healing ~2-minute
-restart with zero human involvement is the honest ceiling — and testing
-it (hard-reset a node, watch it recover) is what turns "should work"
-into "guaranteed".
+   ```bash
+   ID=206; DEAD=node3
+   mv /etc/pve/nodes/$DEAD/qemu-server/$ID.conf /etc/pve/nodes/$(hostname)/qemu-server/
+   qm start $ID
+   # a container: use lxc/ instead of qemu-server/, and pct start $ID
+   ```
 
-### Capacity — the cluster is now full, and that's a decision, not a bug
+4. When the node is back, the guest stays where it is now. Move it back with
+   `qm migrate $ID $DEAD --online`.
 
-Two surviving nodes offer roughly **~80 GB** of guest RAM (192 GB raw −
-64 GB for the dead node, minus ~24 GB each for Ceph OSDs + Proxmox on
-the two survivors). If we HA-protected **everything**:
+Never do this with an HA guest: HA does it itself. It does not work for a guest
+with a GPU (a `hostpci` line in its config), because the card is in the dead node.
+
+If you did nothing, Wazuh and the AI server start again together with their node.
+
+## Capacity
+
+**The rule: any two nodes must be able to run everything that has to survive.**
+Per node:
 
 ```
-servarr 16 + cloud tier 24 (cloud-data 16 + cloud1/2 8) + photos 8
-+ wazuh 8 + ai 12 + HAOS 4 + LXCs ~6  ≈  78 GB
+RAM a 64 GB node really has                     ~62   GB
+− 5 OSDs × 3 GiB (OSD_MEMORY_TARGET)             15   GB
+− Proxmox, Ceph MON/MGR/MDS, file cache           3.5 GB
+= for guests                                    ~43.5 GB
 ```
 
-78 against 80 is **not safe** — one bad estimate or one growing VM and a
-node failure can't be absorbed. So the policy, encoded in `cluster.env`
-and honored by `20-enable-ha.sh`:
+`bash scripts/validate-repo.sh` does the sum from `cluster.env`, for each
+`AI_PROFILE`: whether every node can hold its planned guests, whether the HA
+guests of any one lost node fit on the other two, and whether all disks together
+stay below the 55% limit (docs/05). **Run it before you change memory, disks or
+placement, or add a guest.** It is the only place where the totals are kept; it
+does not know guests that are not in `cluster.env`, such as desktop VMs.
 
-- **Always HA** (must survive, or is cheap): the two Nextcloud apps, both
-  AdGuards, cloud-data, servarr, photos, HAOS, all the LXCs.
-- **HA opt-out by default** (`HA_ENROLL_WAZUH=no`, `HA_ENROLL_AI=no`):
-  Wazuh (8 GB) and the AI VM (12 GB). Both self-restart cleanly on a
-  planned move and neither is life-or-death if it's down for the few
-  minutes it takes you to start it by hand on a survivor. Leaving them
-  out drops the HA set to **~58 GB — comfortable** against 80.
-- **Can't be HA** (node-pinned by passthrough, or disposable): GPU-
-  attached AI VM, desktop VMs from `scripts/30`.
+Three things to know about the result:
 
-**To HA everything anyway, add RAM.** 128 GB/node makes the whole set
-fit with room; flip both `HA_ENROLL_*` flags to `yes` and re-run
-`20-enable-ha.sh`. Until then, recheck this arithmetic before
-HA-protecting anything new — the platform has grown into its hardware.
+- **Leaving a guest out of HA does not free memory by itself.** On a surviving
+  node it keeps running and keeps its memory. The opt-out only means that Wazuh
+  and the AI server are not *added* to the survivors when their own node dies.
+- **The HA scheduler weighs memory, but does not refuse.** If the guests do not
+  fit, it overcommits a node, and Linux then kills processes there, possibly a VM
+  or an OSD. Small enough guests are the only real protection.
+- **When memory gets tight, stop the optional ones first**: `qm shutdown 207` (AI),
+  then `qm shutdown 206` (Wazuh).
 
-### Resource profile — what actually works the cluster
+To put Wazuh and the AI server under HA as well, add memory, set `HA_ENROLL_*` to
+`yes`, check with `validate-repo.sh`, and run `20-enable-ha.sh` again.
 
-Allocation ≠ consumption. The heaviest *sustained* consumers, by kind:
+## Backups
 
-**CPU**
+Three copies protect against dead hardware, not against `rm -rf`, ransomware or
+a mistaken `ceph` command. Backups must go to storage **outside this Ceph
+cluster**: see docs/09.
 
-1. **AI inference** — pins all its cores to ~100% for the full duration
-   of every response. The single biggest sustained CPU load; a whole
-   node's compute is busy while someone chats.
-2. **Ceph recovery/backfill (on the hosts)** — after a disk or node
-   failure, re-replication saturates CPU (LUKS AES on every write),
-   disks, and the 10 G mesh for hours. The most intense event the
-   cluster experiences — and why you never reboot two nodes at once.
-3. **Immich ML** — face/object recognition pegs cores for a while after
-   photo imports; idle otherwise.
-4. **Wazuh indexer** — continuous moderate load, spikes on vuln scans.
-5. Bursty: Jellyfin *if* it software-transcodes (direct play ≈ 0);
-   Paperless OCR (hard spike per document).
+## What loads the cluster
 
-**RAM** (steady-state, not allocation)
+Useful when something is slow:
 
-1. **Wazuh (8 GB)** — the OpenSearch indexer genuinely uses most of it.
-2. **AI (12 GB)** — a 7–8 B model sits ~5–6 GB resident, more for bigger.
-3. **cloud-data (16 GB)** — no single hog but ~27 containers (Postgres +
-   MariaDB + Taiga's stack + Meilisearch + Paperless) coexisting.
-4. **Immich (8 GB)** — ML models load during jobs.
-5. servarr's 16 GB and the Nextcloud apps' 4 GB are **headroom**, not
-   need — safe to trim if you ever need RAM back.
-
-**Disk I/O**: Ceph recovery (#1 by far) › Wazuh's constant writes ›
-qBittorrent downloads › Immich thumbnail/ML generation.
-
-**Network**: Ceph replication (3× write amplification) dominates — but
-it's on the dedicated 10 G mesh, off your LAN. Jellyfin streaming and
-downloads share the 1 G LAN.
-
-Takeaway: the three to shed first under pressure are exactly the two
-already HA-opted-out (**Wazuh**, **AI**) plus watching **Immich** during
-big imports — and the biggest load isn't a guest at all, it's **Ceph
-rebuilding**, which is why ~30 % free capacity is a rule, not a
-suggestion.
+- **CPU**: the AI server uses all its cores while it answers. Immich is busy after
+  photo imports, Jellyfin when it transcodes, Paperless during text recognition.
+- **Disks**: a Ceph rebuild after a failure is the heaviest load by far and takes
+  hours (docs/07 shows how to slow it down). After that: Wazuh's constant writes and
+  downloads.
+- **Network**: Ceph replication stays on the mesh. Streaming, downloads and backups
+  share the 1 GbE LAN.
+- **Memory**: `cloud-data` runs about 27 containers and really uses what it has. If
+  you need memory back, look at the guest's own usage (*Summary* in the GUI) before
+  you cut it.

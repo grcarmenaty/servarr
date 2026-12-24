@@ -1,81 +1,73 @@
-# VPN overlay — routes ALL qBittorrent traffic through a gluetun VPN
-# container, preconfigured for Proton VPN.
-# Optional but strongly recommended for torrenting.
+# qBittorrent behind Proton VPN. bootstrap.sh adds this file to COMPOSE_FILE
+# when PROTON_WG_PRIVATE_KEY is set in .env. docs/08 § Torrent VPN.
 #
-#   docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
-#
-# Fill in the PROTON_* variables in .env first. Full provider reference:
-# https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/protonvpn.md
-#
-# With this overlay active, qBittorrent shares gluetun's network namespace —
-# the *arrs must point their download client at host "gluetun" port 8080
-# (NOT "qbittorrent"). NZBGet (Usenet) is NOT tunnelled — it isn't P2P.
+# qBittorrent has no network of its own: it shares gluetun's, whose firewall
+# only lets traffic out through the tunnel. The other apps reach it at
+# "qbittorrent" port 8080, the same name as without the VPN.
 
 services:
   gluetun:
-    image: qmcgaw/gluetun:latest
+    image: qmcgaw/gluetun:v3.41.3
     container_name: gluetun
     restart: unless-stopped
     cap_add:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
+    networks:
+      default:
+        aliases: [qbittorrent]
     environment:
       TZ: ${TZ:-Etc/UTC}
-      # ── Proton VPN ─────────────────────────────────────────────────────
       VPN_SERVICE_PROVIDER: protonvpn
       VPN_TYPE: wireguard
-      # Generate a WireGuard config in the Proton dashboard (Downloads →
-      # WireGuard): tick "NAT-PMP (Port Forwarding)", pick a P2P server, and
-      # copy the private key — it's shown ONLY at creation. See docs/08.
-      WIREGUARD_PRIVATE_KEY: ${PROTON_WG_PRIVATE_KEY}
-      # Server selection (Proton uses country/city names):
+      WIREGUARD_PRIVATE_KEY: ${PROTON_WG_PRIVATE_KEY:?set it in .env}
       SERVER_COUNTRIES: ${PROTON_COUNTRIES:-Netherlands}
-      # ── port forwarding via NAT-PMP (better torrent connectivity) ──────
+      # LAN clients may open the web UI although the tunnel is the default route
+      FIREWALL_OUTBOUND_SUBNETS: ${LAN_CIDR:?run bootstrap.sh first}
+      # Port forwarding: gluetun asks Proton for a port, then tells qBittorrent.
+      # The API call needs no password because bootstrap.sh turned on "Bypass
+      # authentication for clients on localhost".
       VPN_PORT_FORWARDING: ${PROTON_PORT_FORWARDING:-on}
-      VPN_PORT_FORWARDING_PROVIDER: protonvpn
-      VPN_PORT_FORWARDING_STATUS_FILE: /gluetun/forwarded_port
-      # only connect to servers that actually support port forwarding:
-      PORT_FORWARD_ONLY: ${PROTON_PORT_FORWARDING:-on}
-      # kill switch is gluetun's default: if the tunnel drops, traffic stops.
-      # Allow the LAN so the web UIs stay reachable while tunnelled:
-      FIREWALL_OUTBOUND_SUBNETS: 10.0.0.0/24
+      PORT_FORWARD_ONLY: "on"   # = P2P servers; Proton blocks torrents on the others
+      VPN_PORT_FORWARDING_UP_COMMAND: >-
+        /bin/sh -c 'wget -O- -nv --retry-connrefused --post-data
+        "json={\"listen_port\":{{PORT}},\"random_port\":false,\"upnp\":false}"
+        http://127.0.0.1:8080/api/v2/app/setPreferences'
+      VPN_PORT_FORWARDING_DOWN_COMMAND: >-
+        /bin/sh -c 'wget -O- -nv --tries=1 --post-data
+        "json={\"listen_port\":0}"
+        http://127.0.0.1:8080/api/v2/app/setPreferences'
     ports:
-      # qBittorrent's web UI + BitTorrent ports are published via gluetun
-      - "8080:8080"
-      - "6881:6881"
-      - "6881:6881/udp"
+      - "8080:8080"   # qBittorrent's web UI
     volumes:
       - ${CONFIG_ROOT}/gluetun:/gluetun
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "https://ipinfo.io/ip"]
-      interval: 1m
-      timeout: 20s
-      retries: 3
 
   qbittorrent:
-    network_mode: "service:gluetun"
-    ports: !reset []
-    depends_on:
-      gluetun:
-        condition: service_healthy
-
-  # ── Proton port-forward → qBittorrent auto-sync (optional, recommended) ─
-  # Proton keeps the forwarded port stable, but it changes if the tunnel
-  # drops or gluetun restarts. gluetun writes it to /gluetun/forwarded_port;
-  # this tiny sidecar reads it and sets qBittorrent's listen port via its
-  # WebUI API whenever it changes.
-  # REQUIRES: in qBittorrent → Options → Web UI, tick "Bypass authentication
-  # for clients on localhost" (the sidecar shares gluetun's loopback).
-  qbt-port-sync:
-    image: alpine:latest
-    container_name: qbt-port-sync
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
-      qbittorrent:
-        condition: service_started
+      gluetun:
+        condition: service_healthy
+        restart: true   # follow gluetun when compose restarts or updates it
+        # With a dead VPN start anyway: the firewall lets nothing out. Otherwise
+        # compose would give up on every app that is still waiting for something.
+        required: false
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+      WEBUI_PORT: "8080"
     volumes:
-      - ${CONFIG_ROOT}/gluetun:/gluetun:ro
-      - ./vpn-port-sync.sh:/port-sync.sh:ro
-    entrypoint: ["sh", "/port-sync.sh"]
+      - ${CONFIG_ROOT}/qbittorrent:/config
+      - ${DATA_ROOT}/torrents:/data/torrents
+    healthcheck:
+      # If gluetun crashes, Docker restarts gluetun alone and this container is
+      # left on the old, dead network. Stop then: the restart policy starts it
+      # again on the new one.
+      test: ["CMD-SHELL", "test -e /sys/class/net/eth0 || kill 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

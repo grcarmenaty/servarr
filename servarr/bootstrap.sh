@@ -1,90 +1,105 @@
 #!/usr/bin/env bash
-# One-time setup inside the servarr VM: install Docker, format/mount the
-# media data disk, create the directory tree, prepare the .env.
-# Idempotent — safe to re-run.
-#
-#   sudo bash bootstrap.sh [data-disk]     # default data disk: /dev/sdb
+# Set up the servarr VM (docs/08): media disk, folders, .env, first configs of
+# the download clients. Run through scripts/deploy-guest.sh servarr. Safe to
+# re-run, and needed after a change of the VPN or extras settings in .env.
 
-set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
+source ./guest-lib.sh
+guest_init
+setup_data_disk /mnt/data
 
-log() { echo -e "\e[1;32m==>\e[0m $*"; }
-die() { echo -e "\e[1;31mERROR:\e[0m $*" >&2; exit 1; }
-[[ $EUID -eq 0 ]] || die "run with sudo"
+install_docker
 
-DATA_DISK="${1:-/dev/sdb}"
-DATA_MOUNT="/mnt/data"
-CONFIG_ROOT="/opt/servarr/config"
-MEDIA_USER="${SUDO_USER:-media}"
+# ── .env ─────────────────────────────────────────────────────────────────
+env_init
+env_set PUID "$(id -u "$LOGIN_USER")"
+env_set PGID "$(id -g "$LOGIN_USER")"
+env_secret ROMM_DB_PASSWORD 32
+env_secret ROMM_AUTH_SECRET_KEY 64
+env_secret RECYCLARR_API_KEY 64
+env_secret NZBGET_INITIAL_PASSWORD 24
+CONFIG="$(env_get CONFIG_ROOT)"
+DATA="$(env_get DATA_ROOT)"
 
-# ── 1. Docker (official repo) ────────────────────────────────────────────
-if command -v docker >/dev/null 2>&1; then
-    log "Docker already installed: $(docker --version)"
+# Which compose files apply. In .env, so that every later "docker compose"
+# command includes the VPN without anyone having to think of it.
+files=docker-compose.yml
+key="$(env_get PROTON_WG_PRIVATE_KEY)"
+if [[ -n "$key" ]]; then
+    [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] \
+        || die "PROTON_WG_PRIVATE_KEY in .env is not a WireGuard key (44 characters ending in =, no quotes)"
+    files+=:docker-compose.vpn.yml
+elif [[ "$(env_get ALLOW_TORRENTS_WITHOUT_VPN)" == yes ]]; then
+    warn "qBittorrent will run WITHOUT a VPN (ALLOW_TORRENTS_WITHOUT_VPN=yes)"
+    files+=:docker-compose.no-vpn.yml
 else
-    log "Installing Docker from download.docker.com"
-    apt-get update
-    apt-get install -y ca-certificates curl
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
-https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-        > /etc/apt/sources.list.d/docker.list
-    apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    warn "no PROTON_WG_PRIVATE_KEY in .env, so qBittorrent stays off (docs/08 § Torrent VPN)"
 fi
-usermod -aG docker "$MEDIA_USER" 2>/dev/null || true
+if [[ "$(env_get ENABLE_EXTRAS)" == yes ]]; then files+=:docker-compose.extras.yml; fi
+if [[ -f docker-compose.override.yml ]]; then files+=:docker-compose.override.yml; fi
+env_set COMPOSE_FILE "$files"
 
-# ── 2. Data disk ─────────────────────────────────────────────────────────
-[[ -b "$DATA_DISK" ]] || die "data disk ${DATA_DISK} not found (lsblk to check; pass it as \$1)"
-ROOT_DISK="/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -n1)"
-[[ "$DATA_DISK" != "$ROOT_DISK" ]] || die "${DATA_DISK} is the OS disk"
+# ── Folders ──────────────────────────────────────────────────────────────
+# Docker creates a missing bind-mount source as root, and then an app that
+# does not run as root cannot write to it. Only the folders themselves get an
+# owner, never their contents: a recursive chown would take the running
+# database away from MariaDB. Images not listed start as root and fix their own.
+log "Creating the folders"
+own() { install -d -m 775 -o "$LOGIN_USER" -g "$LOGIN_USER" "$@"; }
+own "$CONFIG" "$DATA" "$DATA"/{media,torrents,usenet,cache,sync} \
+    "$DATA"/media/{movies,tv,music,audiobooks,podcasts,books,comics,roms} \
+    "$DATA"/torrents/{movies,tv,music,audiobooks,books,comics} \
+    "$DATA"/usenet/{intermediate,completed} \
+    "$DATA"/cache/{jellyfin,ersatztv,romm} \
+    "$CONFIG"/{audiobookshelf,audiobookshelf-metadata,kapowarr,recyclarr,qbittorrent,nzbget} \
+    "$CONFIG"/qbittorrent/qBittorrent
+install -d -o 1000 -g 1000 "$CONFIG/seerr"      # Seerr always runs as uid 1000
 
-if ! blkid "$DATA_DISK" >/dev/null 2>&1; then
-    log "Formatting ${DATA_DISK} as XFS"
-    apt-get install -y xfsprogs
-    mkfs.xfs "$DATA_DISK"
-else
-    log "${DATA_DISK} already has a filesystem — keeping it"
-fi
+# ── First configs of the download clients ────────────────────────────────
+# Both images save to /downloads by default, which is not on the data disk.
+# Written once; afterwards the apps own these files.
+put() { install -m 600 -o "$LOGIN_USER" -g "$LOGIN_USER" /dev/stdin "$1"; }
 
-UUID="$(blkid -s UUID -o value "$DATA_DISK")"
-if ! grep -q "$UUID" /etc/fstab; then
-    log "Adding ${DATA_MOUNT} to /etc/fstab"
-    mkdir -p "$DATA_MOUNT"
-    echo "UUID=${UUID} ${DATA_MOUNT} xfs defaults,noatime 0 2" >> /etc/fstab
-fi
-mountpoint -q "$DATA_MOUNT" || { systemctl daemon-reload; mount "$DATA_MOUNT"; }
-log "data disk mounted at ${DATA_MOUNT} ($(df -h --output=size "$DATA_MOUNT" | tail -1 | tr -d ' '))"
+qbt="$CONFIG/qbittorrent/qBittorrent"
+if [[ ! -f "$qbt/qBittorrent.conf" ]]; then
+    # LocalHostAuth=false lets gluetun set the forwarded port without a password.
+    put "$qbt/qBittorrent.conf" <<'EOF'
+[BitTorrent]
+Session\DefaultSavePath=/data/torrents
+Session\DisableAutoTMMByDefault=false
 
-# ── 3. Directory tree (TRaSH-guides layout) ──────────────────────────────
-log "Creating directory tree"
-mkdir -p "$DATA_MOUNT"/media/{movies,tv,music,audiobooks,podcasts,books,comics,roms} \
-         "$DATA_MOUNT"/torrents/{movies,tv,music,audiobooks,books,comics} \
-         "$DATA_MOUNT"/usenet/{movies,tv,music,books} \
-         "$CONFIG_ROOT"
-chown -R "$MEDIA_USER:$MEDIA_USER" "$DATA_MOUNT" "$CONFIG_ROOT"
+[LegalNotice]
+Accepted=true
 
-# ── 4. Environment file ──────────────────────────────────────────────────
-if [[ ! -f .env ]]; then
-    cp .env.example .env
-    rand() { tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$1"; }
-    sed -i \
-        -e "s|^PUID=.*|PUID=$(id -u "$MEDIA_USER")|" \
-        -e "s|^PGID=.*|PGID=$(id -g "$MEDIA_USER")|" \
-        -e "s|^ROMM_DB_PASSWORD=.*|ROMM_DB_PASSWORD=$(rand 32)|" \
-        -e "s|^ROMM_AUTH_SECRET_KEY=.*|ROMM_AUTH_SECRET_KEY=$(rand 48)|" \
-        .env
-    chown "$MEDIA_USER:$MEDIA_USER" .env
-    chmod 600 .env
-    log "created .env — review it (timezone, VPN settings)"
-else
-    log ".env already exists — leaving it alone"
+[Preferences]
+Connection\UPnP=false
+WebUI\Address=*
+WebUI\LocalHostAuth=false
+WebUI\ServerDomains=*
+EOF
+    put "$qbt/categories.json" <<'EOF'
+{
+    "audiobooks": { "save_path": "/data/torrents/audiobooks" },
+    "books": { "save_path": "/data/torrents/books" },
+    "movies": { "save_path": "/data/torrents/movies" },
+    "music": { "save_path": "/data/torrents/music" },
+    "tv": { "save_path": "/data/torrents/tv" }
+}
+EOF
 fi
 
-echo
-log "Bootstrap done. Next (as ${MEDIA_USER} — re-login first for docker group):"
-echo "  docker compose up -d                                        # no VPN"
-echo "  docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d   # with VPN"
-echo
-echo "Then follow the first-run checklist in docs/08-servarr-stack.md"
+if [[ ! -f "$CONFIG/nzbget/nzbget.conf" ]]; then
+    log "Preparing NZBGet"
+    # Its config has to be complete, so start from the one in the image.
+    template="$(docker run --rm --entrypoint cat lscr.io/linuxserver/nzbget:latest /app/nzbget/share/nzbget/nzbget.conf)"
+    [[ "$template" == *ControlPassword=* ]] || die "the NZBGet image has no config template where it used to be"
+    sed -e "s|^ControlPassword=.*|ControlPassword=$(env_get NZBGET_INITIAL_PASSWORD)|" \
+        -e "s|^DestDir=.*|DestDir=/data/usenet/completed|" \
+        -e "s|^InterDir=.*|InterDir=/data/usenet/intermediate|" \
+        -e "s|^Category1.Name=.*|Category1.Name=movies|" \
+        -e "s|^Category2.Name=.*|Category2.Name=tv|" \
+        -e "s|^Category3.Name=.*|Category3.Name=music|" \
+        -e "s|^Category4.Name=.*|Category4.Name=books|" <<<"$template" | put "$CONFIG/nzbget/nzbget.conf"
+fi
+
+log "Bootstrap done. First-run steps: docs/08-servarr-stack.md"

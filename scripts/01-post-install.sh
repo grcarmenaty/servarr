@@ -13,15 +13,16 @@ CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME}")"
 # ---------------------------------------------------------------------------
 log "1/5 Switching to no-subscription apt repositories (codename: ${CODENAME})"
 
-# Disable enterprise repos in both formats (PVE 8 .list, PVE 9 .sources)
+# Disable enterprise repos in both formats (PVE 8 .list, PVE 9 .sources). Look
+# at the content: pveceph writes the working Ceph repo to ceph.sources too.
 for f in /etc/apt/sources.list.d/pve-enterprise.list /etc/apt/sources.list.d/ceph.list; do
-    if [[ -f "$f" ]] && grep -q '^deb' "$f"; then
+    if [[ -f "$f" ]] && grep -q '^deb.*enterprise\.proxmox\.com' "$f"; then
         sed -i 's/^deb/# deb/' "$f"
         log "  disabled $(basename "$f")"
     fi
 done
 for f in /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources; do
-    if [[ -f "$f" ]] && ! grep -qi '^Enabled: *false' "$f"; then
+    if [[ -f "$f" ]] && grep -q 'enterprise\.proxmox\.com' "$f" && ! grep -qiE '^Enabled: *(false|no)' "$f"; then
         if grep -qi '^Enabled:' "$f"; then
             sed -i 's/^Enabled:.*/Enabled: false/I' "$f"
         else
@@ -66,7 +67,7 @@ done
 log "  $(grep -c "${DOMAIN}" /etc/hosts) node entries present"
 
 # ---------------------------------------------------------------------------
-log "4/5 Checking time synchronization"
+log "4/5 Checking time synchronization (up to 3 minutes)"
 systemctl enable --now chrony >/dev/null 2>&1 || true
 if chronyc waitsync 20 0.1 >/dev/null 2>&1; then
     log "  chrony synchronized"
@@ -76,24 +77,33 @@ fi
 
 # ---------------------------------------------------------------------------
 log "5/5 Subscription nag"
+NAG=/usr/local/sbin/pve-no-nag
 if [[ "${REMOVE_SUBSCRIPTION_NAG}" == "yes" ]]; then
-    JS=/usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
-    if [[ -f "$JS" ]] && grep -q "res === null || res === undefined" "$JS"; then
-        sed -i "s/res === null || res === undefined || \!res || res/false \&\& res/" "$JS" || true
-        systemctl restart pveproxy
-        log "  nag disabled (clear browser cache to see effect)"
-    else
-        log "  nag already disabled or pattern changed — skipping"
-    fi
-    # reapply automatically when proxmox-widget-toolkit gets upgraded
-    cat > /etc/apt/apt.conf.d/no-nag-script <<'EOF'
-DPkg::Post-Invoke { "test -f /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js && sed -i 's/res === null || res === undefined || \!res || res/false \&\& res/' /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js || true"; };
-EOF
+    cat > "$NAG" <<'EOF'
+#!/bin/sh
+# Disable the "No valid subscription" popup. Installed by 01-post-install.sh;
+# apt runs it again after every package change (the file is replaced on upgrades).
+JS="${1:-/usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js}"
+[ -f "$JS" ] || exit 0
+grep -q "/\* no-nag \*/" "$JS" && exit 0
+perl -0pi -e "s{res === null \|\|\s*res === undefined \|\|\s*!res \|\|\s*res\.data\.status\.toLowerCase\(\) !== 'active'}{false /* no-nag */}" "$JS"
+if grep -q "/\* no-nag \*/" "$JS"; then
+    systemctl try-restart pveproxy
 else
+    echo "pve-no-nag: proxmoxlib.js has changed, the subscription popup stays" >&2
+fi
+exit 0
+EOF
+    chmod 755 "$NAG"
+    echo "DPkg::Post-Invoke { \"[ ! -x ${NAG} ] || ${NAG}\"; };" > /etc/apt/apt.conf.d/no-nag-script
+    "$NAG"
+    log "  handled by ${NAG}, now and after upgrades (reload the web UI with Ctrl+Shift+R)"
+else
+    rm -f "$NAG" /etc/apt/apt.conf.d/no-nag-script
     log "  skipped (REMOVE_SUBSCRIPTION_NAG=no)"
 fi
 
 echo
 log "Post-install complete on $(hostname)."
-echo "Next: configure the Ceph NIC (docs/02-network.md), verify pings,"
+echo "Next: configure the mesh ports with 00-ceph-mesh-network.sh (docs/02-network.md),"
 echo "then form the cluster with 02-create-cluster.sh (docs/04-cluster.md)."

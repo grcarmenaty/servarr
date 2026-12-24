@@ -1,120 +1,151 @@
 # 13 — Security & Network Monitoring
 
-What protects this platform, what watches it, and where the honest
-limits are. Scripts: `21-harden-nodes.sh` (every node),
-`22-enable-firewall.sh` (once), `23-install-ntopng.sh` (every node).
+What protects this platform, what watches it, and what neither can do. Scripts:
+`21-harden-nodes.sh` (every node), `22-enable-firewall.sh` (once),
+`23-install-ntopng.sh` (every node).
 
-## Threat model, briefly
+## Threats considered
 
-A home server's realistic threats, in order: **(1)** commodity internet
-scanning/bots, **(2)** a compromised or malicious app *inside* a guest
-(a bad container image, a torrent client exploit), **(3)** physical
-disk theft/disposal, **(4)** a compromised device already on the LAN
-(someone's laptop, a cheap IoT gadget). Nation-states are not in scope;
-pretending otherwise produces unusable setups.
+In order of likelihood: **(1)** internet-wide scanning by bots, **(2)** a
+compromised app *inside* a guest (a bad container image, a torrent client
+exploit), **(3)** disk theft or disposal, **(4)** a compromised device on the LAN
+(a laptop, a cheap IoT gadget).
 
-## Layers already in place (recap)
+## What is already in place
 
 | Layer | Mechanism | Covers threat |
 |-------|-----------|---------------|
-| Attack surface | **one** inbound port (WireGuard UDP 51820); no service port-forwarded, ever | 1 |
-| Remote access | WireGuard, key-based, per-device configs + PSK | 1 |
-| At rest | LUKS-encrypted OSDs (docs/05 §4) | 3 |
-| Guest isolation | VMs for Docker/internet-facing stacks; unprivileged LXCs for infra | 2 |
-| Torrent path | gluetun kill-switch namespace → Proton VPN (outbound privacy) | 2 |
-| Patching | unattended security upgrades in every guest; deliberate node updates (docs/09) | 1, 2 |
-| Auth | unique passwords per service; *arr auth enabled; SMB authenticated | 4 |
-| Blast radius | per-service guests — Jellyfin exploit ≠ Nextcloud data | 2 |
+| Attack surface | **one** inbound port (WireGuard UDP 51820); no service is port-forwarded | 1 |
+| Remote access | WireGuard, one key per device | 1 |
+| At rest | LUKS-encrypted **data disks**. The OS disks are not encrypted and hold all keys: wipe or destroy them, never return them for warranty (docs/05) | 3, except theft of a whole node |
+| Guest isolation | VMs for Docker and internet-facing stacks; unprivileged containers for infrastructure | 2 |
+| Torrent path | gluetun kill switch → Proton VPN, once set up (docs/08) | 2 |
+| Patching | automatic security updates in the guests; nodes by hand (docs/09) | 1, 2 |
+| Blast radius | separate guests: a Jellyfin exploit does not reach Nextcloud's files | 2 |
 
-## New layer: node hardening (`21-harden-nodes.sh`, per node)
+Every guest shares one LAN, though. A compromised guest can still try to log in to
+the others and to the nodes. That is what the next section is for.
 
-**fail2ban** with jails for `sshd` and the Proxmox login
-(`pvedaemon` auth failures, via journald): brute-force sources get
-banned for an hour after a few failures. The LAN, mesh, and WireGuard
-subnets are in `ignoreip` — you can't lock yourself out by typo.
+## Logins on the nodes: the control that counts
 
-Manual follow-up worth doing once your SSH keys are proven: disable
-password SSH on the nodes (the script prints the two lines).
+Whoever is root on a node owns every guest and every disk. Two steps make password
+guessing pointless. Do both, after all three nodes have joined the cluster.
 
-## New layer: Proxmox cluster firewall (`22-enable-firewall.sh`, once)
+**1. SSH with keys only.** Put your PC's public key in `scripts/cluster.local.env`
+as `ADMIN_SSH_PUBKEY`, copy it to every node, then on every node:
 
-Host-level, default-DROP inbound **on the nodes**: only the Ceph mesh,
-cluster peers, ICMP, and management ports (8006/22/3000) from the LAN
-survive. Guest traffic is untouched — this protects the hypervisors
-themselves from anything weird on the LAN (threat 4).
+```bash
+bash /root/servarr/scripts/21-harden-nodes.sh --keys-only
+```
 
-- The script prints the rules and asks before enabling; recovery from a
-  lockout is `pve-firewall stop` on any node's physical console.
-- Per-guest firewalls (Datacenter → Firewall on a VM NIC) remain off.
-  Turn them on selectively if you ever host something you distrust —
-  the natural first candidate is blocking the servarr VM from reaching
-  the LAN beyond what it needs.
-- Deeper segmentation (IoT/guest VLANs) is a *router/switch* project,
-  not a cluster one — worth doing if your router supports VLANs; the
-  cluster side is just VLAN-tagged bridges when that day comes.
+It adds your key, switches off password logins over SSH and keeps the current
+session open. **Test a new login from your PC before you close it.** The cluster's
+own SSH between nodes uses keys and is not affected.
+
+**2. A second factor for the web UI.** *Datacenter → Permissions → Two Factor →
+Add → TOTP*, user `root@pam`, scan the code with an authenticator app. Then add
+*Recovery Keys* in the same place and store them outside the cluster. API tokens,
+such as the maintenance agent's, do not need the second factor.
+
+## fail2ban (`21-harden-nodes.sh`, per node)
+
+Bans an address for an hour after 5 failed logins, for SSH and for the web UI. This
+slows guessing down; it does not replace the two steps above.
+
+Only loopback, the nodes and the mesh are exempt. **Your own PC is not**: the LAN is
+exactly where an attacker would be. If you lock yourself out, wait an hour, or run
+`fail2ban-client unban --all` on the node's own screen. All WireGuard clients share
+one address (10.0.0.7), so a ban there hits all of them.
+
+```bash
+fail2ban-client status proxmox      # or sshd
+```
+
+## Proxmox firewall (`22-enable-firewall.sh`, once)
+
+Closes everything on the **nodes** except the mesh, the other nodes, ping, and from
+the LAN the ports 8006 (web UI), 22 (SSH) and 3000 (ntopng). Guest traffic is not
+filtered.
+
+```bash
+bash /root/servarr/scripts/22-enable-firewall.sh
+```
+
+The script writes the rules **switched off**, shows them, and asks. After it switches
+them on it asks again whether you can still log in. Without a yes within two
+minutes, or if your connection drops, it switches the firewall off. If you are locked out anyway:
+`pve-firewall stop` on a node's own screen.
+
+What it does and does not do:
+
+- It closes services you did not mean to offer, such as `rpcbind`.
+- **It does not keep LAN devices away from 8006 and 22.** Proxmox itself always allows
+  a node's own subnet to reach these ports and the consoles, whatever your rules
+  say. Hence keys and TOTP.
+- Per-guest firewalls stay off. A good first candidate is the servarr VM, which does
+  not need to reach the nodes at all.
+- Separating IoT or guest devices (VLANs) is a job for the router and switch.
 
 ## Network monitoring
 
-Three complementary views, all self-hosted:
+### 1. ntopng — who talks to whom (per node)
 
-### 1. ntopng — packet-level (`23-install-ntopng.sh`, per node)
+[ntopng](https://www.ntop.org/products/traffic-analysis/ntop/) (GPL-3.0 community
+edition) shows live traffic per host, connection and protocol.
 
-[ntopng](https://www.ntop.org/products/traffic-analysis/ntop/)
-(GPL-3.0 community edition) capturing on `vmbr0`: live per-host,
-per-flow, per-protocol traffic — who's talking to whom, top talkers,
-DPI protocol breakdown, historical graphs.
+```bash
+bash /root/servarr/scripts/23-install-ntopng.sh      # every node
+```
 
-**Honest scope:** each node's ntopng sees the traffic of *the guests
-on that node* (plus that node's own). It does **not** see LAN devices
-talking directly to the internet — that traffic goes through your
-router, not through the cluster. Whole-LAN packet visibility requires
-one of: ntopng **on the router** (easy if it runs OpenWrt), a managed
-switch with a mirror port, or routing the LAN through a firewall VM
-(OPNsense — a real project, catalogued in docs/12). For a homelab, the
-per-node view + DNS view below covers 90% of the questions you'll
-actually ask.
+- Debian 13 has no ntopng package, so the script adds ntop.org's own repository. It
+  also installs a local Redis server and the PF_RING library on the node, but no kernel
+  module. If you do not want extra software on your hypervisors, skip this script;
+  nothing else depends on it except the `traffic` tile.
+- The script sets a random password and prints it **once per node**. Login:
+  `admin` + that password at `http://10.0.0.11:3000`, or
+  `http://traffic.home.lan` for node1. To set a new one, on that node:
+  `redis-cli del ntopng.prefs.admin_password_changed`, then run the script again.
+- Memory: allow about 0.5–1 GB per node. It comes out of the 3.5 GB that docs/06
+  sets aside for Proxmox and Ceph services. If a node is tight, stop it with
+  `systemctl disable --now ntopng redis-server`.
 
-UI: `http://node1:3000` (also `http://traffic.home.lan` → node1), login
-`admin/admin` on first run, forced change. RAM cost ~0.5–1 GB per node —
-budgeted headroom absorbs it.
+**What it sees:** traffic of the guests on *that node*, and the node's own. It does
+**not** see a TV or phone talking to the internet; that goes through your router. For
+that you need ntopng on the router (OpenWrt), a switch with a mirror port, or a
+firewall VM as router (docs/12).
 
-### 2. AdGuard Home — DNS-level (already deployed)
+### 2. AdGuard Home — DNS, for the whole LAN (already deployed)
 
-The query log at `http://dns.home.lan` is whole-LAN visibility the
-router can't hide: **every device** using your DHCP-served DNS shows
-every domain it resolves — the chatty TV, the phone app phoning home,
-the IoT gadget calling China at 3am. *Settings → Query log* (bump
-retention to 30–90 days) and *Top clients / Top requested domains* are
-the fastest "what is my network doing" answer in the house. Blocking a
-misbehaving device's domains is one click from the same screen.
+The query log at `http://dns.home.lan` lists every name that each device looks up:
+the chatty TV, the app that phones home. There are two AdGuard servers with separate
+logs; the second is at `http://10.0.0.9`. Devices with their own encrypted DNS do not
+show up.
 
-### 3. Uptime Kuma + ntfy — liveness and alerting (already deployed)
+### 3. Uptime Kuma + ntfy — is it up? (already deployed)
 
-Kuma watches that things are *up*; ntopng/AdGuard watch what things
-*do*. Alerts land on your phone via self-hosted ntfy (docs/09).
+Kuma checks that services answer and sends alerts to your phone through ntfy
+(docs/09). The maintenance agent (docs/17) adds the cluster's own health: disks, Ceph,
+backups, updates.
 
-## Worth adding later (catalogued in docs/12)
+## Worth adding later (docs/12)
 
-- **CrowdSec** (MIT) — collaborative IPS: parses logs like fail2ban but
-  shares/consumes crowd-sourced ban lists. Overkill while only WG 51820
-  is exposed; becomes interesting if you ever publish a service.
-- **OPNsense/pfSense VM as the LAN router** — the full answer to
-  whole-LAN visibility + VLANs + IDS (Suricata). A weekend project and
-  a topology change; do it when the ISP router annoys you enough.
-- **LibreNMS** (GPL-3.0) — SNMP polling/graphing of router, switches,
-  nodes. Valuable once you own a managed switch.
+- **CrowdSec** (MIT) — like fail2ban with shared ban lists. Useful once you publish a
+  service to the internet; not before.
+- **OPNsense as the LAN router** — whole-LAN visibility, VLANs and intrusion
+  detection. A change to your whole network, so a project of its own.
+- **LibreNMS** (GPL-3.0) — monitoring for routers and managed switches.
 
-## The security checklist that actually matters
+## Checklist
 
-1. One exposed port (WG). Check with your router's port-forward list —
-   and re-check after any router firmware update resets things.
-2. Router hygiene: **UPnP off** (apps silently opening ports defeats
-   item 1), WPA3/WPA2 with a real passphrase, admin UI not reachable
-   from WAN, guest Wi-Fi for visitors/IoT.
-3. Unique admin passwords everywhere; a password manager (you host
-   Vaultwarden) makes this free.
-4. Backups you've **test-restored** (docs/09) — ransomware's only real
-   antidote.
-5. Update cadence: guests are automatic; nodes monthly, one at a time.
-6. Once a quarter, skim AdGuard's top-domains and ntopng's top talkers
-   for anything you don't recognize. Ten minutes, catches the weird.
+1. One exposed port (WireGuard). Check the router's port-forward list, again after
+   every router firmware update.
+2. Router: **UPnP off**, a real Wi-Fi password, admin page not reachable from the
+   internet, guest Wi-Fi for visitors and IoT.
+3. SSH keys only and TOTP on `root@pam`, on every node.
+4. No default passwords left (docs/10 lists the apps that ship with one). Keep them in a
+   password manager that does **not** run on this cluster, together with the OSD keys
+   (docs/05).
+5. Backups outside the cluster that you have **test-restored** (docs/09).
+6. Updates: guests are automatic, nodes monthly, one at a time (docs/06).
+7. Every few months, look through AdGuard's top domains and ntopng's top talkers for
+   anything you do not recognise.

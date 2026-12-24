@@ -1,59 +1,70 @@
 # 09 — Core Services: Everything Else a Home Server Should Have
 
-The media stack (docs/08) is the fun part. This page is the platform
-around it: DNS, nice URLs, remote access, monitoring, smart home,
-backups, and power. Four native LXCs (no Docker — see the VM-vs-LXC
-rationale in docs/08), one optional VM, and some policy.
+The media stack (docs/08) is one part. This page is the platform around it:
+DNS, readable URLs, remote access, monitoring, alerts, git, smart home, backups
+and power. Seven LXCs without Docker, one optional VM, and some policy.
 
 ## Service map
 
 | Service | Guest | ID | IP | Entry point |
 |---------|-------|----|----|-------------|
 | AdGuard Home — DNS + ad blocking | LXC | 101 | 10.0.0.5 | `http://dns.home.lan` |
-| AdGuard Home #2 — DNS HA pair | LXC | 105 | 10.0.0.9 | `http://10.0.0.9` |
+| AdGuard Home #2 — second DNS server | LXC | 105 | 10.0.0.9 | `http://10.0.0.9` |
 | Caddy — reverse proxy + portal | LXC | 102 | 10.0.0.6 | `http://home.lan` |
 | WireGuard — remote access VPN | LXC | 103 | 10.0.0.7 | (UDP 51820) |
-| Uptime Kuma — monitoring/alerts | LXC | 104 | 10.0.0.8 | `http://status.home.lan` |
-| ntfy — self-hosted push notifications | LXC | 106 | 10.0.0.10 | `http://ntfy.home.lan` |
-| Forgejo — self-hosted git + CI | LXC | 107 | 10.0.0.14 | `http://git.home.lan` |
+| Uptime Kuma — monitoring | LXC | 104 | 10.0.0.8 | `http://status.home.lan` |
+| ntfy — push notifications | LXC | 106 | 10.0.0.10 | `http://ntfy.home.lan` |
+| Forgejo — git hosting | LXC | 107 | 10.0.0.14 | `http://git.home.lan` |
+| aiops — maintenance agent (docs/17) | LXC | 109 | 10.0.0.15 | alerts through ntfy |
 | Servarr — media stack (docs/08) | VM | 200 | 10.0.0.20 | `http://jellyfin.home.lan` |
 | Home Assistant OS — smart home | VM | 201 | 10.0.0.21 | `http://hass.home.lan` |
-| cloud-data — Postgres/Valkey/NFS + Firefly/Paperless/SearXNG/Guacamole/Taiga (docs/10) | VM | 202 | 10.0.0.22 | `http://money.home.lan` |
-| cloud1 + cloud2 — Nextcloud app pair (docs/10) | VM ×2 | 203/204 | 10.0.0.23/.24 | `http://cloud.home.lan` |
+| cloud-data — databases, NFS, household apps (docs/10) | VM | 202 | 10.0.0.22 | `http://money.home.lan` and more |
+| cloud1 + cloud2 — Nextcloud pair (docs/10) | VM ×2 | 203/204 | 10.0.0.23/.24 | `http://cloud.home.lan` |
 | photos — Immich (docs/11) | VM | 205 | 10.0.0.25 | `http://photos.home.lan` |
 | wazuh — SIEM (docs/14) | VM | 206 | 10.0.0.26 | `http://siem.home.lan` |
-| ai — Ollama + Open WebUI + voice, CPU (docs/16) | VM | 207 | 10.0.0.27 | `http://chat.home.lan` |
+| ai — local AI server (docs/16) | VM (or LXC 108) | 207 | 10.0.0.27 | `http://chat.home.lan` |
 | desktop VMs — on demand (docs/15) | VM | 300+ | DHCP | `http://desktop.home.lan` (Guacamole) |
 
-After everything exists, `bash scripts/20-enable-ha.sh` enrolls it all
-in HA and adds the anti-affinity rules (Nextcloud pair, DNS pair) — the
-full availability table is in `docs/06-ha-and-vms.md`.
+IDs, IPs, the domain and the node of each guest are set in `scripts/cluster.env`.
 
-Create the LXCs (any node, after Ceph is up):
+## Create them
+
+Before the first run, copy `scripts/cluster.local.env.example` to
+`scripts/cluster.local.env` and set `WG_ENDPOINT` there (see WireGuard below).
+That file is ignored by git, so your home address does not end up in a public
+repo. Copy the whole repo to `/root/servarr` on every node again.
+
+Then on **every node**, after Ceph is up. Each run creates only the guests
+planned for that node:
 
 ```bash
-bash scripts/11-create-core-lxcs.sh all --ha
-bash scripts/12-create-haos-vm.sh --ha      # optional, if you do smart home
+bash /root/servarr/scripts/11-create-core-lxcs.sh all
+bash /root/servarr/scripts/12-create-haos-vm.sh      # optional: smart home
 ```
 
-The LXCs are unprivileged Debian 13 with rootfs on Ceph (so they migrate
-and can be HA-protected — LXC restart-migration is fine for these),
-auto-provisioned by `scripts/core/provision-*.sh`, with unattended
-security updates enabled inside each. Get a shell in any of them from a
-node with `pct enter <id>`.
+- If one service fails, the others are still set up. The script names the failed
+  ones at the end and exits with an error. Such a container keeps the tag
+  `provisioning` in the web UI. Fix the cause and run the script again.
+- `bash 11-create-core-lxcs.sh caddy`, on the node where that container runs,
+  provisions an existing container again. This is how you apply a changed
+  setting or a new version. Data, passwords and keys are kept.
+- `pct enter <id>` on its node gives you a shell in a container.
+
+When all guests exist, `scripts/20-enable-ha.sh` enrolls them in HA and keeps
+the redundant pairs apart (docs/06).
+
+The containers are unprivileged Debian 13 with their disk on Ceph.
 
 ## AdGuard Home (DNS) — finish by hand, 5 minutes
 
-Two independent instances (10.0.0.5 and 10.0.0.9) on different nodes —
-DNS clients retry the second resolver natively, so DNS survives a node
-failure with **zero** downtime, no keepalived needed.
+Two independent instances, 10.0.0.5 and 10.0.0.9, on different nodes. If one is
+down, devices ask the other.
 
-1. Open `http://10.0.0.5:3000` → wizard: web UI on port **80**, DNS on
-   **53**, set admin credentials. **Repeat on `http://10.0.0.9:3000`**
-   (settings below must be applied to both — they're few; or copy
-   `/opt/AdGuardHome/AdGuardHome.yaml` from one to the other and restart).
-2. *Filters → DNS rewrites* — this is what makes all the nice hostnames
-   work:
+1. Open `http://10.0.0.5:3000` → wizard: web interface on port **80**, DNS on
+   **53**, both on *All interfaces*; set a login. **Repeat on
+   `http://10.0.0.9:3000`.** The two do not synchronise: make every change
+   below on both.
+2. *Filters → DNS rewrites*. These make the hostnames work:
 
    | Domain | Answer |
    |--------|--------|
@@ -63,176 +74,315 @@ failure with **zero** downtime, no keepalived needed.
    | `node2.home.lan` | 10.0.0.12 |
    | `node3.home.lan` | 10.0.0.13 |
 
-   (The three node entries must be explicit so they beat the wildcard.)
-3. *Settings → DNS settings* — upstreams: `https://dns.quad9.net/dns-query`
-   or your preference; enable parallel requests.
-4. **Router**: set the DHCP server's DNS options to **10.0.0.5 and
-   10.0.0.9** — every device gets ad blocking, the `*.home.lan` names,
-   and automatic failover between the two instances.
+   The node entries are more specific than the wildcard, so they win.
+3. *Settings → DNS settings*: choose upstream servers, for example
+   `https://dns.quad9.net/dns-query`.
+4. **Router**: set the DNS servers that DHCP hands out to **10.0.0.5 and
+   10.0.0.9**, and nothing else. A third public server would sometimes be asked
+   instead, and it knows neither your names nor your block lists.
 
-The infra guests deliberately keep the router as their DNS
-(`LAN_DNS`) so DNS for the cluster itself never depends on AdGuard
-being up.
+The guests themselves use the router as their DNS server (`LAN_DNS`), so the
+cluster does not depend on AdGuard.
 
-## Caddy (reverse proxy) — nothing to do
+## Caddy (reverse proxy)
 
-`http://home.lan` serves a portal page linking every service; every app
-gets a memorable hostname (see the map above — full list in
-`scripts/core/Caddyfile`). Plain HTTP on the LAN by design: `.lan`
-can't get public certificates, and self-signed ones mean warnings on
-every device. If you later buy a real domain, Caddy turns all of it
-into proper HTTPS with two-line changes (ACME DNS challenge) — the
-Caddyfile has notes.
+`http://home.lan` shows a portal page with a tile for every service. All
+hostnames are in `scripts/core/Caddyfile`. To add one, edit that file in the
+repo (and `scripts/core/index.html` for a tile), copy the repo to the nodes and
+run `bash 11-create-core-lxcs.sh caddy` on Caddy's node. An invalid Caddyfile is
+rejected and the old one stays in use.
 
-To add a service later: add a block to `/etc/caddy/Caddyfile` in the
-container (`pct enter 102`), then `systemctl reload caddy`. Keep the
-repo copy (`scripts/core/Caddyfile`) in sync — it's the source of truth
-if you ever rebuild.
+The tile for Proxmox opens `https://10.0.0.11:8006` directly, and
+`http://proxmox.home.lan` redirects there: the Proxmox login only works over
+https. Its certificate warning is expected.
 
-## WireGuard (remote access) — 3 steps to finish
+### https and the certificate you install once per device
 
-1. **DDNS**: unless you have a static public IP, set up dynamic DNS
-   (your router's built-in DDNS, DuckDNS, or Cloudflare) and put the
-   result in `cluster.env` as `WG_ENDPOINT="yourname.duckdns.org:51820"`
-   *before* provisioning — or edit `/etc/wireguard/params` in the
-   container after.
-2. **Router**: forward **UDP 51820** → 10.0.0.7. This is the *only*
-   port your home exposes to the internet — everything else stays
-   LAN/VPN-only. (If your ISP uses CGNAT, port forwarding won't work;
-   use Tailscale instead — one `curl -fsSL https://tailscale.com/install.sh | sh`
-   in this same container.)
-3. **Per device**: `pct exec 103 -- wg-add-peer phone` — prints the
-   config and a QR code to scan with the WireGuard app. Clients get
-   split-tunnel access to the LAN and use AdGuard for DNS, so ad
-   blocking and `*.home.lan` names work from anywhere.
+Traffic on the LAN is plain http, with four exceptions that do not work without
+https: `https://element.home.lan`, `https://matrix.home.lan`,
+`https://vault.home.lan` and `https://money-import.home.lan`. Public certificate
+authorities do not issue certificates for `.lan` names, so Caddy signs these
+with an authority of its own. Your devices show a warning, and the apps refuse
+to connect, until you install its root certificate.
 
-## Uptime Kuma (monitoring) — first run
+Download it from **`http://home.lan/root.crt`** (tile *Certificate*). To be sure
+it is yours, compare its SHA-256 fingerprint with the one the provisioning
+printed, or on Caddy's node with:
 
-Open `http://10.0.0.8:3001`, create the admin account, then add
-monitors — suggested set:
+```bash
+pct exec 102 -- openssl x509 -in /var/www/home/root.crt -noout -fingerprint -sha256
+```
 
-- **Ping**: 10.0.0.11/.12/.13 (the nodes), the router.
-- **HTTP**: `http://10.0.0.20:8096` (Jellyfin), `:5055` (Jellyseerr),
-  `http://10.0.0.5:80` (AdGuard), `https://10.0.0.11:8006` (Proxmox —
-  enable "ignore TLS error").
-- **DNS**: query type A for `google.com` against server 10.0.0.5.
+| Device | How |
+|--------|-----|
+| Windows | open the file → *Install Certificate* → *Local Machine* → place it in *Trusted Root Certification Authorities* |
+| macOS | open it in Keychain Access (*System* keychain) → double-click → *Trust* → *Always Trust* |
+| iPhone, iPad | download it with Safari → *Settings* → *Profile Downloaded* → install. Then *Settings → General → About → Certificate Trust Settings* → switch it on |
+| Android | *Settings* → search "CA certificate" → install the file. Browsers accept it; some apps ignore certificates you add yourself |
+| Debian, Ubuntu | `sudo cp root.crt /usr/local/share/ca-certificates/home.crt && sudo update-ca-certificates` |
+| Firefox, if it still warns | *Settings* → search "certificates" → *View Certificates* → *Authorities* → *Import* |
 
-Then *Settings → Notifications* → **ntfy**: server
-`http://10.0.0.10`, pick a topic (e.g. `alerts`), and subscribe to that
-topic in the [ntfy mobile app](https://ntfy.sh) pointed at
-`http://ntfy.home.lan` — fully self-hosted push to your phone, no
-Google/Telegram middleman (works remotely over WireGuard). Telegram/
-email/Discord remain options if you prefer. Monitor from the outside
-too if you want rigor: Kuma can't tell you the whole cluster lost
-power (see UPS below).
+The private key of this authority is inside container 102. Whoever has it can
+imitate any website to the devices that trust it, so keep that container and its
+backups to yourself. If you delete the container and create a new one, it makes
+a new authority and every device needs the new certificate. Restoring it from
+backup avoids that.
 
-## Forgejo (self-hosted git)
+With a domain of your own you can use public certificates instead, through
+Caddy's DNS challenge. That needs a Caddy build with your DNS provider's plugin.
 
-`http://git.home.lan` — a lightweight GitHub-alike (single Go binary,
-SQLite). Registration is disabled; the provisioner prints the one-liner
-to create your admin account. Push this very repo here to close the
-loop — the cluster hosting its own build source. Forgejo Actions (CI)
-is available if you later want automated checks; a runner is a small
-addition to this LXC or its own.
+## WireGuard (remote access)
+
+1. **Your address**: unless your ISP gives you a fixed IP, set up dynamic DNS (in
+   the router, DuckDNS, Cloudflare) and set
+   `WG_ENDPOINT="yourname.duckdns.org:51820"` in `scripts/cluster.local.env`.
+   If you do this after the container was created, run
+   `bash 11-create-core-lxcs.sh wireguard` again on its node.
+2. **Router**: forward **UDP 51820** → 10.0.0.7. This is the only port your home
+   opens to the internet.
+3. **Per device**, on the node where container 103 runs:
+   `pct exec 103 -- /usr/local/bin/wg-add-peer phone`. It prints the configuration
+   and a QR code for the WireGuard app. Clients reach the LAN and use AdGuard, so ad
+   blocking and the `*.home.lan` names work from anywhere. Their other traffic
+   does not go through your home.
+
+To remove a device, delete its `[Peer]` block from `/etc/wireguard/wg0.conf` in
+the container, delete `/root/wg-clients/<name>.conf`, and run
+`systemctl restart wg-quick@wg0`.
+
+**If your ISP uses CGNAT**, port forwarding does not work. Tailscale is an
+alternative in the same container. It needs access to the TUN device, and it
+must announce the LAN:
+
+```bash
+pct set 103 --dev0 /dev/net/tun && pct reboot 103      # on its node
+pct enter 103
+wget -qO- https://tailscale.com/install.sh | sh       # there is no curl in here
+tailscale up --advertise-routes=10.0.0.0/24
+```
+
+Then approve the route in the Tailscale admin console (*Machines → … → Edit
+route settings*).
+
+## ntfy (push notifications)
+
+ntfy delivers the alerts of Uptime Kuma and of the maintenance agent (docs/17) to
+your phone. Nobody can read or send anything without a login. Provisioning
+creates three users:
+
+| User | May | Credential, inside container 106 |
+|------|-----|------------|
+| `owner` (you) | everything | password in `/root/owner.password`; printed once at the first run |
+| `kuma` | send to topic `alerts` | token in `/root/kuma.token` |
+| `aiops` | send to topic `cluster` | token in `/root/aiops.token`; `18-create-aiops-lxc.sh` fetches it |
+
+On the phone, install the [ntfy app](https://ntfy.sh), then:
+
+1. *Settings → Default server*: exactly `http://ntfy.home.lan`.
+2. *Settings → Users*: add that server with user `owner` and the password
+   (`pct exec 106 -- cat /root/owner.password` on its node).
+3. Subscribe to the topics `alerts` and `cluster`.
+
+The phone receives messages while it can reach your home: on the LAN or with
+WireGuard on.
+
+**iPhone.** Apple only wakes an app through Apple's own push service, which your
+server cannot use directly. So for each message your ntfy tells the public
+server ntfy.sh that there is something new (`upstream-base-url`). It sends the
+message's ID and a hash of the topic's address, not the title or the text;
+ntfy.sh also sees your home's public IP address. The iPhone is woken and fetches
+the message from your own server. If it cannot reach that, it only shows "New
+message". Without this setting, delivery could take hours. If you have no iPhone,
+delete the `upstream-base-url` line from `scripts/core/provision-ntfy.sh` and
+provision again; then nothing leaves the house.
+
+To replace a password or token, delete its file in the container and provision
+ntfy again. If it was `aiops.token`, run script 18 again too.
+
+## Uptime Kuma (monitoring)
+
+Open `http://10.0.0.8:3001` and create the admin account, then add monitors. A
+good first set:
+
+- **Ping**: 10.0.0.11, .12, .13 (the nodes) and the router
+- **HTTP(s)**: `http://10.0.0.20:8096` (Jellyfin), `http://10.0.0.20:5055`
+  (requests), `http://10.0.0.5` and `http://10.0.0.9` (AdGuard),
+  `https://10.0.0.11:8006` (Proxmox, with *Ignore TLS/SSL errors*)
+- **DNS**: `google.com`, record A, once against 10.0.0.5 and once against
+  10.0.0.9
+
+Then *Settings → Notifications → Setup Notification* → type **ntfy**:
+
+| Field | Value |
+|-------|-------|
+| Server URL | `http://10.0.0.10` (the IP, so alerts do not depend on DNS or Caddy) |
+| Topic | `alerts` |
+| Authentication method | *Access token*: the output of `pct exec 106 -- cat /root/kuma.token` |
+
+Tick *Default enabled*, press *Test*, and check that it reaches your phone.
+
+Kuma runs in the house it watches: it cannot report a power cut or a dead
+internet connection.
+
+## Forgejo (git hosting)
+
+`http://git.home.lan` is a small GitHub-like server on SQLite. Registration is
+closed. Create your account on the node where container 107 runs:
+
+```bash
+pct exec 107 -- runuser -u git -- /usr/local/bin/forgejo --config /etc/forgejo/app.ini \
+  admin user create --admin --username YOU --random-password --email you@home.lan
+```
+
+Log in with the printed password and change it. Clone and push over http. You can
+keep a private copy of this repo here, but not the only one: if the cluster is
+down, you need the repo to rebuild it.
 
 ## Home Assistant (optional)
 
-`scripts/12-create-haos-vm.sh` imports the official HAOS image as VM
-201. HAOS boots via DHCP — reserve `10.0.0.21` for its MAC in the
-router (the script prints the MAC), then onboard at
-`http://10.0.0.21:8123`. USB Zigbee/Z-Wave sticks: plug into one node
-and USB-passthrough to the VM — but note that pins the VM to that node
-(disable HA for it, or buy a network coordinator like SLZB-06 to stay
-migratable).
+`scripts/12-create-haos-vm.sh` imports the official image as VM 201.
 
-## Backups — the part everyone skips (don't)
+1. It uses DHCP: reserve `10.0.0.21` in the router for the MAC address the script
+   prints, then `qm reboot 201` on its node.
+2. Create your account at `http://10.0.0.21`.
+3. **Allow Caddy**, or `http://hass.home.lan` answers `400: Bad Request`. Still at
+   `http://10.0.0.21`: *Settings → System → Network → HTTP server*, switch on
+   *Trust X-Forwarded-For*, add `10.0.0.6` to *Trusted proxies*, save. Home
+   Assistant restarts and asks you to confirm; if you do not confirm within 5
+   minutes, it goes back to the old settings.
 
-Ceph replication survives dead hardware, not `rm -rf`, ransomware, or a
-botched upgrade. Layered plan:
+A new installation listens on port 80. One that you restore from a backup made
+before version 2026.8 keeps port 8123: set the port to 80 on that same page, or
+change it in `scripts/core/Caddyfile`.
 
-1. **Now (zero hardware): vzdump to CephFS.** *Datacenter → Backup →
-   Add*: all guests, weekly (say Sun 03:00), storage `cephfs`, mode
-   *Snapshot*, retention e.g. keep-last 3. The servarr media disk is
-   already excluded (`backup=0`); everything else is small. This
-   protects against guest-level disasters and still lives on the
-   cluster.
-2. **Soon (~€60): one USB HDD.** Plug a 4+ TB USB disk into node1, add
-   as *Directory* storage, run a second weekly vzdump job to it (or
-   better, install **Proxmox Backup Server** as a small VM with its
-   datastore on that USB disk — deduplicated, incremental, verifiable
-   backups and single-file restore).
-3. **Ideal: off-site.** A second cheap box at a relative's with PBS
-   remote-sync, or an encrypted rclone push of the PBS datastore to any
-   cloud storage. This is the "house burns down" tier — apply judgment
-   for how much of the media library merits it vs. just the configs.
+A USB Zigbee or Z-Wave stick passed through to the VM ties it to one node, so it
+cannot fail over. A network coordinator avoids that.
 
-App-level extras that make restores pleasant: the *arrs keep rolling
-config backups (`/config/Backups`), Home Assistant makes its own
-backups (Settings → System → Backups — point them at the Google Drive
-add-on or download periodically), AdGuard/Caddy/WireGuard configs are
-tiny files already captured by vzdump.
+## Backups
 
-## Power — a UPS is not optional for Ceph
+Ceph keeps three copies of every block. That helps when a disk or a node dies. It
+does not help against a deleted file, a bad upgrade, ransomware, a broken Ceph
+cluster or a theft: all three copies are affected at once. **A backup on CephFS
+is on the same disks and is lost together with the originals. The build is not
+finished until a backup exists outside the cluster.**
 
-A dirty three-node power loss can leave Ceph recovering for hours (it
-will recover — but why suffer). One consumer UPS (~600–900 VA per node,
-or one big one if the nodes share a circuit) buys clean shutdowns:
+### What there is to back up
 
-- `apt install nut` on the node with the USB cable, configure it as the
-  NUT server; other nodes run NUT clients (`netclient` mode) against it.
-- Shutdown order on low battery: HA-disable → guests → nodes. Even the
-  default "shut this node down at 20% battery" config is 90% of the
-  value.
-- Set BIOS "restore on AC power" (docs/01) so everything comes back by
-  itself — the cluster, then `onboot=1` guests, in order.
+| Guests | Largest possible size |
+|--------|-----|
+| photos (205): library, database, system | 532 GiB |
+| cloud-data (202): Nextcloud files, all databases, system | 564 GiB |
+| system disks of all others together | about 320 GiB |
 
-## Updates policy
+About 1.4 TiB per complete copy once the disks are full; at first much less,
+because only used blocks are saved. Photos hardly compress. If you enlarge a disk
+in `cluster.env`, this grows too.
 
-- **Guests (LXCs)**: security patches automatic (unattended-upgrades,
-  installed by provisioning). App updates: AdGuard updates itself from
-  its UI; Caddy via apt; Kuma: `cd /opt/uptime-kuma && git pull && npm
-  run setup && systemctl restart uptime-kuma`.
-- **Servarr VM**: `docker compose pull && docker compose up -d`
-  monthly-ish; Debian security patches are automatic (cloud image
-  default).
-- **Proxmox nodes**: manual, deliberate, **one node at a time**: migrate
-  guests off → `apt update && apt dist-upgrade` → reboot → wait for
-  `ceph -s` = HEALTH_OK → next node. Never in a hurry, never two at
-  once.
+Excluded with `backup=0`, because the content can be downloaded again or is not
+worth restoring: the data disks of servarr (media), wazuh (event history) and ai
+(models).
+
+### Where to
+
+1. **Proxmox Backup Server** (recommended) on a machine that is *not* part of the
+   cluster: an old PC or mini PC with a 4 TB disk is enough. After the first run
+   it only transfers and stores what changed, so many versions fit. It can check
+   its backups and restore single files.
+   - Install it from the [ISO](https://www.proxmox.com/en/downloads), create a
+     datastore, set a prune schedule (for example 7 daily, 4 weekly, 6 monthly)
+     and a weekly verify job.
+   - In the cluster: *Datacenter → Storage → Add → Proxmox Backup Server*, ID
+     `pbs`. The fingerprint is on the backup server's dashboard.
+   - *Datacenter → Backup → Add*: storage `pbs`, all guests, daily, mode
+     *Snapshot*.
+2. **A NAS**: add its NFS or SMB share under *Datacenter → Storage*, content
+   *Backup*. It works for all nodes, but every run writes a complete copy. Keep 2
+   and plan for 3 times the size above.
+3. **A USB disk on one node** is only a stopgap. It protects the guests that run
+   on *that node* and no others; with the default placement, photos is on node1
+   and cloud-data on node2.
+
+   ```bash
+   # on node1; the disk is already formatted as ext4. UUID: blkid /dev/sdX1
+   mkdir -p /mnt/usb-backup
+   echo 'UUID=<uuid> /mnt/usb-backup ext4 defaults,nofail 0 2' >> /etc/fstab
+   systemctl daemon-reload && mount /mnt/usb-backup
+   pvesm add dir usb-backup --path /mnt/usb-backup --content backup \
+     --nodes node1 --is_mountpoint yes --prune-backups keep-last=2
+   ```
+
+   `is_mountpoint` matters: without it, an unplugged disk means that the backups
+   fill node1's system disk. In the backup job, set *Node* to node1.
+
+A second copy in another building (a backup server at a relative's, synchronised
+with a *remote sync job*) covers fire and theft.
+
+**CephFS as an extra** is fine for the small guests, to undo a mistake quickly:
+storage `cephfs`, keep-last 1, and leave out 202 and 205. They do not fit next to
+the media (docs/05).
+
+### After it runs
+
+- Set `BACKUP_STORAGE="pbs"` (the ID of your storage) in `scripts/cluster.env`,
+  copy the repo to the nodes and run `18-create-aiops-lxc.sh` again. The
+  maintenance agent then warns when a backup is missing or too old (docs/17).
+- **Restore something now**, and again every few months. Restore container 107 to
+  a free ID, start it with its network disconnected, look around and delete it.
+  With Proxmox Backup Server, also use *File Restore* to take one photo out of a
+  backup of 205.
+- Home Assistant and the *arr apps also write their own configuration backups.
+  They are handy for undoing a change, but they are inside the same guests.
+
+## Power — use a UPS
+
+If all three nodes lose power at once, Ceph has to recover, and writes in progress
+are lost. A UPS buys time for a clean shutdown:
+
+- Connect its USB cable to one node and run the NUT server (`apt install nut`)
+  there. The other nodes run NUT as clients of it.
+- Let all nodes shut down when the battery is low. Proxmox stops the guests as
+  part of the shutdown. Put the router and the network switch on the UPS too, or
+  the clients never hear the message.
+- Set the BIOS to power on when the mains return (docs/01). The cluster then
+  comes back by itself and starts the guests.
+
+Test it once by pulling the plug.
+
+## Updates
+
+| What | How |
+|------|-----|
+| Debian packages in the LXCs and VMs | security fixes install themselves |
+| Caddy, ntfy | from their own repositories, so by hand: `pct exec 102 -- sh -c 'apt-get update && apt-get -y -o Dpkg::Options::=--force-confold upgrade'`, the same for 106 |
+| Uptime Kuma, Forgejo | read the release notes, raise the version at the top of `scripts/core/provision-kuma.sh` or `provision-forgejo.sh`, copy the repo to the nodes, back up the container, run `bash 11-create-core-lxcs.sh kuma` (or `forgejo`) on its node |
+| AdGuard, Home Assistant | in their own web interface |
+| The Docker stacks | see the page of each VM |
+| Proxmox nodes | by hand, **one node at a time**: move the guests away, `apt update && apt dist-upgrade`, reboot, wait until `ceph -s` says HEALTH_OK, then the next one |
 
 ## Security posture (summary)
 
-- Exactly **one** port reaches the internet: WireGuard's UDP 51820.
-  Everything else — Proxmox UI included — is LAN/VPN-only. No port
-  forwards for Jellyfin/qBittorrent/etc., ever; use the VPN.
-- Unprivileged LXCs, VMs for anything Docker or internet-facing.
-- Unique passwords on: Proxmox root, AdGuard, Kuma, qBittorrent, and
-  each *arr (enable auth in their Settings → General).
-- Torrent traffic goes through gluetun's kill switch (docs/08).
+- One port is reachable from the internet: WireGuard's UDP 51820. Do not forward
+  others; use the VPN.
+- LXCs are unprivileged. Anything with Docker runs in a VM.
+- Use different passwords for Proxmox, AdGuard, Kuma, qBittorrent and each *arr
+  (*Settings → General → Authentication*).
+- Torrent traffic can go through a VPN with a kill switch (docs/08).
 
-The full picture — threat model, fail2ban, the cluster firewall,
-ntopng/DNS-level network monitoring, and the quarterly checklist —
-lives in **`docs/13-security-and-network-monitoring.md`**
-(scripts `21`–`23`).
+Threat model, firewall, network monitoring and checklist:
+`docs/13-security-and-network-monitoring.md`.
 
-## Extras and where future services should go
+## Extras, and where new services go
 
-Two ready to enable now in the servarr VM
-(`servarr/docker-compose.extras.yml`): **Vaultwarden** (Bitwarden
-server — needs the HTTPS Caddy block, see comments) and **Syncthing**
-(device file sync). After starting them, uncomment their hostnames in
-the Caddyfile.
+`servarr/docker-compose.extras.yml` holds two more apps for the servarr VM
+(docs/08):
 
-The menu people usually add next — placement guidance:
+- **Vaultwarden**, a Bitwarden server, at `https://vault.home.lan`. Install the
+  certificate from above first.
+- **Syncthing**, file sync between devices, at `http://sync.home.lan`.
 
-Most of the old "menu" has graduated into the platform proper: Nextcloud
-and Firefly (docs/10), Paperless-ngx (docs/10), Immich (docs/11),
-Audiobookshelf and Kavita (docs/08), ntfy (above). What remains
-deliberately uninstalled — Frigate, Navidrome, FreshRSS, Grafana, and
-friends — is cataloged with licenses and links in
-**`docs/12-software-catalog.md`**, together with the placement rule of
-thumb for adding anything new.
+Their hostnames are already in the Caddyfile and answer `502` until you start
+them.
 
-Rule of thumb: Docker things go in VMs (one "apps" VM is fine until it
-isn't), single-binary infra goes in LXCs, and anything with a USB
-dongle costs you migratability.
+For anything else: Docker apps go into a VM, a single program without Docker can
+have its own LXC, and anything with a USB stick is tied to one node. Ideas with
+licenses and links are in `docs/12-software-catalog.md`.

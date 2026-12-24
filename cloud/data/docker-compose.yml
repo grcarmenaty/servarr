@@ -1,61 +1,68 @@
-# cloud-data VM — shared state for the Nextcloud app pair, plus Firefly III.
-# (docs/10-cloud-stack.md)
+# cloud-data VM: databases for the two Nextcloud servers, plus Firefly III,
+# Paperless, Guacamole and the household apps (docs/10-cloud-stack.md).
 #
-# Postgres and Redis are published on the LAN for the two app VMs; the
-# Nextcloud html/data directories are exported over NFS by the VM itself
-# (set up by bootstrap.sh, not a container).
+# Values come from .env, which bootstrap.sh generates. Change .env, not this
+# file: deploy-guest.sh overwrites it. Versions are pinned where an upgrade
+# migrates data; how to raise them: docs/10 "Updates".
 
 services:
+  # Nextcloud, Firefly, Paperless and Guacamole each have their own role and
+  # database here, created by init-dbs.sh. db-firewall.sh limits the published
+  # ports of db and redis to cloud1 and cloud2. The 0.0.0.0 keeps Docker from
+  # also listening on IPv6, which those rules do not cover.
   db:
     image: postgres:17
     container_name: cloud-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: nextcloud
-      POSTGRES_USER: nextcloud
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      FIREFLY_DB_PASSWORD: ${FIREFLY_DB_PASSWORD}
-      PAPERLESS_DB_PASSWORD: ${PAPERLESS_DB_PASSWORD}
-      GUACAMOLE_DB_PASSWORD: ${GUACAMOLE_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
     ports:
-      - "5432:5432"
+      - "0.0.0.0:5432:5432"
     volumes:
       - ${CONFIG_ROOT}/postgres:/var/lib/postgresql/data
-      - ./init-dbs.sh:/docker-entrypoint-initdb.d/init-dbs.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nextcloud"]
+      # -h: during the first start a temporary server listens on the socket only
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 12
 
-  # Valkey (BSD-3, Linux Foundation) instead of Redis: Redis 7.4+ moved to
-  # non-open-source licenses (RSALv2/SSPL). Protocol-identical drop-in.
+  # Valkey: the BSD-licensed fork of Redis, same protocol (docs/12).
   redis:
     image: valkey/valkey:8-alpine
     container_name: cloud-valkey
     restart: unless-stopped
-    command: valkey-server --requirepass ${REDIS_PASSWORD}
+    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     ports:
-      - "6379:6379"
+      - "0.0.0.0:6379:6379"
+    volumes:
+      - ${CONFIG_ROOT}/valkey:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
-  # ── SearXNG (private metasearch — search.home.lan) ─────────────────────
-  # Aggregates results from many engines; no tracking, no profiling.
-  # Also serves as Open WebUI's web-search backend (docs/16).
+  # ── SearXNG (private web search) ───────────────────────────────────────
   searxng:
-    image: docker.io/searxng/searxng:latest
+    image: searxng/searxng:latest    # keeps no data; old versions stop working as sites change
     container_name: searxng
     restart: unless-stopped
     environment:
-      SEARXNG_BASE_URL: http://search.home.lan/
+      SEARXNG_BASE_URL: http://search.${DOMAIN}/
       SEARXNG_SECRET: ${SEARXNG_SECRET}
     ports:
       - "8083:8080"
     volumes:
       - ${CONFIG_ROOT}/searxng:/etc/searxng
 
-  # ── Karakeep (bookmarks / read-it-later, AI tagging — docs/10) ─────────
+  # ── Karakeep (bookmarks, read-it-later) ────────────────────────────────
+  # Raise karakeep and meilisearch together, to the pair in the
+  # docker-compose.yml of that Karakeep release.
   karakeep:
-    image: ghcr.io/karakeep-app/karakeep:release
+    image: ghcr.io/karakeep-app/karakeep:0.36.0
     container_name: karakeep
     restart: unless-stopped
     depends_on:
@@ -66,32 +73,33 @@ services:
       MEILI_ADDR: http://meilisearch:7700
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
       BROWSER_WEB_URL: http://chrome:9222
-      NEXTAUTH_URL: http://bookmarks.home.lan
+      NEXTAUTH_URL: http://bookmarks.${DOMAIN}
       NEXTAUTH_SECRET: ${KARAKEEP_NEXTAUTH_SECRET}
-      DISABLE_SIGNUPS: "false"   # create your account, then flip to true
-      # AI tagging via the authenticated Open WebUI endpoint (docs/16):
-      # OPENAI_BASE_URL: http://10.0.0.27:3000/api
-      # OPENAI_API_KEY: <an Open WebUI API key>
-      # INFERENCE_TEXT_MODEL: qwen3:8b
+      DISABLE_SIGNUPS: ${KARAKEEP_DISABLE_SIGNUPS}
+      # AI tagging by your own model: off until KARAKEEP_AI_KEY is set
+      OPENAI_API_KEY: ${KARAKEEP_AI_KEY}
+      OPENAI_BASE_URL: http://${AI_IP}:3000/api
+      INFERENCE_TEXT_MODEL: local-main
+      INFERENCE_JOB_TIMEOUT_SEC: "600"    # the default of 30 s is too short for a CPU
     ports:
       - "8086:3000"
     volumes:
       - ${CONFIG_ROOT}/karakeep:/data
 
   chrome:
-    image: gcr.io/zenika-hub/alpine-chrome:latest
+    image: ghcr.io/karakeep-app/karakeep-chrome:release    # the only tag there is; keeps no data
     container_name: karakeep-chrome
     restart: unless-stopped
+    init: true
     command:
-      - --no-sandbox
       - --disable-gpu
       - --disable-dev-shm-usage
-      - --remote-debugging-address=0.0.0.0
-      - --remote-debugging-port=9222
       - --hide-scrollbars
+      - --disable-blink-features=AutomationControlled
+      - --window-size=1440,900
 
   meilisearch:
-    image: getmeili/meilisearch:v1.13
+    image: getmeili/meilisearch:v1.55.0
     container_name: karakeep-meilisearch
     restart: unless-stopped
     environment:
@@ -100,27 +108,27 @@ services:
     volumes:
       - ${CONFIG_ROOT}/meilisearch:/meili_data
 
-  # ── household apps (docs/10 has each one's first-run note) ─────────────
+  # ── Household apps (first steps for each: docs/10) ─────────────────────
   grocy: # groceries, chores, expiry dates
-    image: lscr.io/linuxserver/grocy:latest
+    image: lscr.io/linuxserver/grocy:version-v4.8.0
     container_name: grocy
     restart: unless-stopped
     environment:
       PUID: "1000"
       PGID: "1000"
-      TZ: ${TZ:-Etc/UTC}
+      TZ: ${TZ}
     ports:
       - "8087:80"
     volumes:
       - ${CONFIG_ROOT}/grocy:/config
 
-  mealie: # recipes + meal planning
-    image: ghcr.io/mealie-recipes/mealie:latest
+  mealie: # recipes and meal planning
+    image: ghcr.io/mealie-recipes/mealie:v3.33.0
     container_name: mealie
     restart: unless-stopped
     environment:
-      TZ: ${TZ:-Etc/UTC}
-      BASE_URL: http://recipes.home.lan
+      TZ: ${TZ}
+      BASE_URL: http://recipes.${DOMAIN}
       ALLOW_SIGNUP: "false"
     ports:
       - "8088:9000"
@@ -128,54 +136,61 @@ services:
       - ${CONFIG_ROOT}/mealie:/app/data
 
   homebox: # home inventory
-    image: ghcr.io/sysadminsmedia/homebox:latest
+    image: ghcr.io/sysadminsmedia/homebox:0.27.1
     container_name: homebox
     restart: unless-stopped
     environment:
-      TZ: ${TZ:-Etc/UTC}
-      HBOX_OPTIONS_ALLOW_REGISTRATION: "true"   # first signup, then flip off
+      TZ: ${TZ}
+      HBOX_AUTH_API_KEY_PEPPER: ${HOMEBOX_API_KEY_PEPPER}
+      HBOX_OPTIONS_ALLOW_REGISTRATION: ${HOMEBOX_ALLOW_REGISTRATION}
     ports:
       - "7745:7745"
     volumes:
       - ${CONFIG_ROOT}/homebox:/data
 
   freshrss: # RSS reader
-    image: lscr.io/linuxserver/freshrss:latest
+    image: lscr.io/linuxserver/freshrss:version-1.31.0
     container_name: freshrss
     restart: unless-stopped
     environment:
       PUID: "1000"
       PGID: "1000"
-      TZ: ${TZ:-Etc/UTC}
+      TZ: ${TZ}
     ports:
       - "8089:80"
     volumes:
       - ${CONFIG_ROOT}/freshrss:/config
 
-  archivebox: # permanent local archive of web pages
-    image: archivebox/archivebox:latest
+  # The last stable release. Newer tags, "latest" included, are pre-releases.
+  archivebox: # local copies of web pages
+    image: archivebox/archivebox:0.7.4
     container_name: archivebox
     restart: unless-stopped
     command: server --quick-init 0.0.0.0:8000
     environment:
-      TZ: ${TZ:-Etc/UTC}
+      TZ: ${TZ}
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: ${ARCHIVEBOX_ADMIN_PASSWORD}
+      PUBLIC_INDEX: "False"
+      PUBLIC_SNAPSHOTS: "False"
     ports:
       - "8090:8000"
     volumes:
       - ${CONFIG_ROOT}/archivebox:/data
 
-  # ── BookStack (household wiki) ──────────────────────────────────────────
+  # ── BookStack (household wiki) ─────────────────────────────────────────
   bookstack:
-    image: lscr.io/linuxserver/bookstack:latest
+    image: lscr.io/linuxserver/bookstack:version-v26.12.1
     container_name: bookstack
     restart: unless-stopped
     depends_on:
-      - bookstack-db
+      bookstack-db:
+        condition: service_healthy
     environment:
       PUID: "1000"
       PGID: "1000"
-      TZ: ${TZ:-Etc/UTC}
-      APP_URL: http://wiki.home.lan
+      TZ: ${TZ}
+      APP_URL: http://wiki.${DOMAIN}
       APP_KEY: ${BOOKSTACK_APP_KEY}
       DB_HOST: bookstack-db
       DB_PORT: "3306"
@@ -188,37 +203,45 @@ services:
       - ${CONFIG_ROOT}/bookstack:/config
 
   bookstack-db:
-    image: mariadb:11
+    image: mariadb:11.8
     container_name: bookstack-db
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${BOOKSTACK_DB_PASSWORD}
-      MYSQL_DATABASE: bookstackapp
-      MYSQL_USER: bookstack
-      MYSQL_PASSWORD: ${BOOKSTACK_DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${BOOKSTACK_DB_PASSWORD}
+      MARIADB_DATABASE: bookstackapp
+      MARIADB_USER: bookstack
+      MARIADB_PASSWORD: ${BOOKSTACK_DB_PASSWORD}
     volumes:
       - ${CONFIG_ROOT}/bookstack-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
 
-  # ── Matrix family chat (Conduit server + Element web client) ───────────
+  # ── Matrix family chat: Conduit (server) and Element (web client) ──────
+  # Both must be opened over https (Caddy, docs/09).
   conduit:
-    image: matrixconduit/matrix-conduit:latest
+    image: matrixconduit/matrix-conduit:v0.10.18
     container_name: conduit
     restart: unless-stopped
     environment:
-      CONDUIT_SERVER_NAME: matrix.home.lan
+      CONDUIT_CONFIG: ""    # must exist: "configure from the environment only"
+      CONDUIT_SERVER_NAME: matrix.${DOMAIN}
       CONDUIT_DATABASE_BACKEND: rocksdb
+      CONDUIT_DATABASE_PATH: /var/lib/matrix-conduit/
       CONDUIT_ADDRESS: 0.0.0.0
       CONDUIT_PORT: "6167"
       CONDUIT_ALLOW_REGISTRATION: "true"
       CONDUIT_REGISTRATION_TOKEN: ${MATRIX_REGISTRATION_TOKEN}
-      CONDUIT_ALLOW_FEDERATION: "false"   # family chat, LAN/VPN only
+      CONDUIT_ALLOW_FEDERATION: "false"    # family chat, LAN and VPN only
     ports:
       - "8092:6167"
     volumes:
       - ${CONFIG_ROOT}/conduit:/var/lib/matrix-conduit
 
   element:
-    image: vectorim/element-web:latest
+    image: vectorim/element-web:v1.12.38
     container_name: element
     restart: unless-stopped
     depends_on:
@@ -228,14 +251,15 @@ services:
     volumes:
       - ${CONFIG_ROOT}/element/config.json:/app/config.json:ro
 
-  # ── Apache Guacamole (browser remote-desktop portal — docs/15) ─────────
+  # ── Apache Guacamole (remote desktops in the browser, docs/15) ─────────
+  # Keep both on the same version. init-dbs.sh loads the tables.
   guacd:
-    image: guacamole/guacd:latest
+    image: guacamole/guacd:1.6.0
     container_name: guacd
     restart: unless-stopped
 
   guacamole:
-    image: guacamole/guacamole:latest
+    image: guacamole/guacamole:1.6.0
     container_name: guacamole
     restart: unless-stopped
     depends_on:
@@ -255,25 +279,26 @@ services:
 
   # ── Paperless-ngx (document archive: scan, OCR, search) ────────────────
   paperless:
-    image: ghcr.io/paperless-ngx/paperless-ngx:latest
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.6.3
     container_name: paperless
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
     environment:
       PAPERLESS_REDIS: redis://:${REDIS_PASSWORD}@redis:6379
+      PAPERLESS_DBENGINE: postgresql    # without this, version 3 silently uses SQLite
       PAPERLESS_DBHOST: db
       PAPERLESS_DBNAME: paperless
       PAPERLESS_DBUSER: paperless
       PAPERLESS_DBPASS: ${PAPERLESS_DB_PASSWORD}
       PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY}
-      PAPERLESS_URL: http://paperless.home.lan
-      PAPERLESS_TIME_ZONE: ${TZ:-Etc/UTC}
-      PAPERLESS_OCR_LANGUAGE: ${PAPERLESS_OCR_LANGUAGE:-eng}
-      PAPERLESS_OCR_LANGUAGES: ${PAPERLESS_OCR_LANGUAGES:-}
+      PAPERLESS_URL: http://paperless.${DOMAIN}
+      PAPERLESS_TIME_ZONE: ${TZ}
+      PAPERLESS_OCR_LANGUAGE: ${PAPERLESS_OCR_LANGUAGE}
+      PAPERLESS_OCR_LANGUAGES: ${PAPERLESS_OCR_LANGUAGES}
       PAPERLESS_ADMIN_USER: admin
       PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD}
     ports:
@@ -284,9 +309,9 @@ services:
       - /mnt/clouddata/paperless/export:/usr/src/paperless/export
       - /mnt/clouddata/paperless/consume:/usr/src/paperless/consume
 
-  # ── Firefly III (personal finance — single instance lives here) ────────
+  # ── Firefly III (personal finance) ─────────────────────────────────────
   firefly:
-    image: fireflyiii/core:latest
+    image: fireflyiii/core:version-6.7.23
     container_name: firefly
     restart: unless-stopped
     depends_on:
@@ -294,9 +319,9 @@ services:
         condition: service_healthy
     environment:
       APP_KEY: ${FIREFLY_APP_KEY}
-      APP_URL: http://money.home.lan
+      APP_URL: http://money.${DOMAIN}
       TRUSTED_PROXIES: "**"
-      TZ: ${TZ:-Etc/UTC}
+      TZ: ${TZ}
       DB_CONNECTION: pgsql
       DB_HOST: db
       DB_PORT: 5432
@@ -308,31 +333,25 @@ services:
     volumes:
       - ${CONFIG_ROOT}/firefly/upload:/var/www/html/storage/upload
 
-  # Bank connectivity lives here: Enable Banking (thousands of EEA banks,
-  # incl. Revolut), legacy GoCardless, and CSV — see docs/10 "Connecting
-  # your banks". A host cron job hits /autoimport daily (bootstrap.sh).
+  # Imports from Enable Banking, GoCardless and CSV files (docs/10 "Connecting
+  # your banks"). bank-import.timer on the host starts the daily run.
   firefly-importer:
-    image: fireflyiii/data-importer:latest
+    image: fireflyiii/data-importer:version-2.3.12
     container_name: firefly-importer
     restart: unless-stopped
     depends_on:
       - firefly
     environment:
       FIREFLY_III_URL: http://firefly:8080
-      VANITY_URL: http://money.home.lan
-      TZ: ${TZ:-Etc/UTC}
-      # Personal Access Token (Firefly → Options → Profile → OAuth) —
-      # required for scheduled auto-imports; UI-driven imports work without
-      FIREFLY_III_ACCESS_TOKEN: ${FIREFLY_ACCESS_TOKEN:-}
-      # Enable Banking — primary provider
-      ENABLE_BANKING_APP_ID: ${ENABLE_BANKING_APP_ID:-}
-      ENABLE_BANKING_PRIVATE_KEY_FILE: ${ENABLE_BANKING_PRIVATE_KEY_FILE:-}
-      ENABLE_BANKING_IMPORT_IP: autodetect
-      # GoCardless — legacy, only if you already hold an account
-      NORDIGEN_ID: ${NORDIGEN_ID:-}
-      NORDIGEN_KEY: ${NORDIGEN_KEY:-}
+      VANITY_URL: http://money.${DOMAIN}
+      TRUSTED_PROXIES: "**"    # so the address it gives to the bank starts with https
+      TZ: ${TZ}
+      FIREFLY_III_ACCESS_TOKEN: ${FIREFLY_ACCESS_TOKEN}
+      ENABLE_BANKING_APP_ID: ${ENABLE_BANKING_APP_ID}
+      ENABLE_BANKING_PRIVATE_KEY: /keys/enablebanking.pem    # a path is accepted here
+      NORDIGEN_ID: ${NORDIGEN_ID}
+      NORDIGEN_KEY: ${NORDIGEN_KEY}
       RESPOND_TO_GOCARDLESS_LIMIT: wait
-      # Scheduled imports of saved import configs in /import
       AUTO_IMPORT_SECRET: ${AUTO_IMPORT_SECRET}
       CAN_POST_AUTOIMPORT: "true"
       IMPORT_DIR_ALLOWLIST: /import

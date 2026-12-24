@@ -1,24 +1,24 @@
-# Reverse proxy for the homelab — plain HTTP on the LAN (no cert warnings).
-# Hostnames resolve via AdGuard DNS rewrites: *.@DOMAIN@ → this host
-# (docs/09-core-services.md). @TOKENS@ are filled in at provision time.
+# Reverse proxy for the homelab. Hostnames resolve via AdGuard DNS rewrites:
+# *.@DOMAIN@ → this host (docs/09-core-services.md). @TOKENS@ are filled in by
+# 11-create-core-lxcs.sh. To change this file: edit it in the repo, then run
+# "bash 11-create-core-lxcs.sh caddy" on the node where the container runs.
 #
-# Want real HTTPS later? Buy a domain, use Caddy's ACME DNS challenge, and
-# drop the http:// prefixes. For now only Vaultwarden (if you add it) needs
-# TLS — see the commented block at the bottom.
+# Plain http on the LAN, except for apps that do not work without https: Element
+# and Vaultwarden (browsers only allow the encryption they use on a secure page),
+# Matrix (an https Element may only talk to an https server), Firefly's importer.
+# "tls internal" signs those with Caddy's own CA; install its root certificate
+# once per device (docs/09). Caddy redirects their http:// names by itself.
 
 # ── landing portal ─────────────────────────────────────────────────────────
-http://@DOMAIN@, http://home.@DOMAIN@ {
+http://@DOMAIN@, http://home.@DOMAIN@, http://@CADDY_IP@ {
 	root * /var/www/home
 	file_server
 }
 
 # ── infrastructure ─────────────────────────────────────────────────────────
+# A redirect, not a proxy: the Proxmox login cookie only works over https.
 http://proxmox.@DOMAIN@ {
-	reverse_proxy https://@NODE1_IP@:8006 {
-		transport http {
-			tls_insecure_skip_verify
-		}
-	}
+	redir https://@NODE1_IP@:8006{uri}
 }
 
 http://dns.@DOMAIN@ {
@@ -136,7 +136,8 @@ http://money.@DOMAIN@ {
 	reverse_proxy @CLOUDDATA_IP@:8082
 }
 
-http://money-import.@DOMAIN@ {
+https://money-import.@DOMAIN@ {
+	tls internal
 	reverse_proxy @CLOUDDATA_IP@:8081
 }
 
@@ -180,11 +181,13 @@ http://wiki.@DOMAIN@ {
 	reverse_proxy @CLOUDDATA_IP@:8091
 }
 
-http://matrix.@DOMAIN@ {
+https://matrix.@DOMAIN@ {
+	tls internal
 	reverse_proxy @CLOUDDATA_IP@:8092
 }
 
-http://element.@DOMAIN@ {
+https://element.@DOMAIN@ {
+	tls internal
 	reverse_proxy @CLOUDDATA_IP@:8093
 }
 
@@ -197,19 +200,18 @@ http://ntfy.@DOMAIN@ {
 }
 
 # ── home automation (optional HAOS VM) ─────────────────────────────────────
+# Port 80 is the default of Home Assistant OS since 2026.8. An older installation
+# keeps 8123: change it here, or in Home Assistant.
 http://hass.@DOMAIN@ {
-	reverse_proxy @HAOS_IP@:8123
+	reverse_proxy @HAOS_IP@:80
 }
 
-# ── extras (uncomment if you deploy docker-compose.extras.yml) ─────────────
-# http://sync.@DOMAIN@ {
-# 	reverse_proxy @SERVARR_IP@:8384
-# }
-#
-# Vaultwarden REQUIRES https (browser crypto). `tls internal` makes Caddy a
-# local CA — install its root cert on your devices once:
-#   /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
-# https://vault.@DOMAIN@ {
-# 	tls internal
-# 	reverse_proxy @SERVARR_IP@:8222
-# }
+# ── extras (502 until ENABLE_EXTRAS=yes in ~/servarr/.env) ────────
+http://sync.@DOMAIN@ {
+	reverse_proxy @SERVARR_IP@:8384
+}
+
+https://vault.@DOMAIN@ {
+	tls internal
+	reverse_proxy @SERVARR_IP@:8222
+}

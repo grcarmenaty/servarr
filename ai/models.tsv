@@ -1,0 +1,5 @@
+# profiles	name	repository	revision	file	bytes	sha256
+cpu,gtx960	local-main	darrellbest/Qwen3.5-4B-Heretic-GGUF	ef1937006c2385300da935de7dceeba29bb44e48	Qwen3.5-4B-Heretic-Q4_K_M.gguf	2783446400	7d849ff9c42c861fdca5e212afe6b6433cab6a444b912bd8b698da6541a9bca9
+p40	local-main	bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF	e5f9144f581c49e996fcd679039991ca77d894e1	OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ4_XS.gguf	32227349376	487379b7dffdb9c6b802c392b6f59fb04398a4045a20750fcae8ad106b16ce4f
+p40	local-stock	bartowski/Qwen4-35B-A3B-GGUF	beca70cfdea28322e3ed11e224848936fb0ccfc6	Qwen4-35B-A3B-IQ4_XS.gguf	32227348768	5b04ce3872f18b5732b8e06445eb212b52f84c9203991d496a4d66e5970b5b2d
+p40	local-dense	mradermacher/Qwen3.8-27B-heretic-ara-GGUF	f69c978f262c983cb312395d18bbce340260e89f	Qwen3.8-27B-heretic-ara.Q4_K_M.gguf	16810715008	cf54665071ba77538690d90dc3b4ae99f3dc4a1a13d1f340dc87b09ac442c22f

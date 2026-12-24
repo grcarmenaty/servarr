@@ -1,74 +1,44 @@
 #!/usr/bin/env bash
-# One-time setup inside a Nextcloud app VM (cloud1 or cloud2): Docker, NFS
-# mount of the shared html/data from cloud-data, .env. Idempotent.
-#
-#   sudo bash bootstrap.sh
-#
-# Run on cloud-data FIRST (its bootstrap prints the DB/Redis passwords this
-# .env needs).
+# Set up a Nextcloud server, cloud1 or cloud2 (docs/10): NFS mount of the
+# shared directories, .env. Run through scripts/deploy-guest.sh cloud1 (then
+# cloud2), which also brings the passwords from cloud-data. Safe to re-run.
 
-set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
+source ./guest-lib.sh
+guest_init
 
-log() { echo -e "\e[1;32m==>\e[0m $*"; }
-die() { echo -e "\e[1;31mERROR:\e[0m $*" >&2; exit 1; }
-[[ $EUID -eq 0 ]] || die "run with sudo"
+# Without a limit one crash-looping container fills the root disk with logs.
+mkdir -p /etc/docker
+[[ -f /etc/docker/daemon.json ]] \
+    || echo '{ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }' > /etc/docker/daemon.json
+install_docker
 
-CLOUDDATA_IP="10.0.0.22"
-NFS_MOUNT="/mnt/nextcloud"
-LOGIN_USER="${SUDO_USER:-cloud}"
-
-# ── 1. Docker (official repo) ────────────────────────────────────────────
-if command -v docker >/dev/null 2>&1; then
-    log "Docker already installed: $(docker --version)"
-else
-    log "Installing Docker from download.docker.com"
-    apt-get update
-    apt-get install -y ca-certificates curl
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
-https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-        > /etc/apt/sources.list.d/docker.list
-    apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+# ── NFS mount of the shared Nextcloud directories ────────────────────────
+MOUNT=/mnt/nextcloud
+apt-get install -y -q nfs-common
+mkdir -p "$MOUNT"
+# After a power cut this VM boots faster than cloud-data. The mount keeps
+# trying for a day, and Docker waits for it: started without the share, it
+# would install a second, empty Nextcloud on the root disk.
+line="${CLOUDDATA_IP}:/mnt/clouddata/nextcloud ${MOUNT} nfs4 _netdev,noatime,retry=1440,x-systemd.automount,x-systemd.mount-timeout=infinity 0 0"
+if ! grep -qxF "$line" /etc/fstab; then
+    sed -i "\|[[:space:]]${MOUNT}[[:space:]]|d" /etc/fstab
+    echo "$line" >> /etc/fstab
 fi
-usermod -aG docker "$LOGIN_USER" 2>/dev/null || true
-
-# ── 2. NFS mount of the shared Nextcloud state ───────────────────────────
-log "Mounting ${CLOUDDATA_IP}:/mnt/clouddata/nextcloud at ${NFS_MOUNT}"
-apt-get install -y nfs-common
-mkdir -p "$NFS_MOUNT"
-FSTAB="${CLOUDDATA_IP}:/mnt/clouddata/nextcloud ${NFS_MOUNT} nfs4 _netdev,x-systemd.automount,noatime 0 0"
-grep -qF "$FSTAB" /etc/fstab || echo "$FSTAB" >> /etc/fstab
+mkdir -p /etc/systemd/system/docker.service.d
+printf '[Unit]\nRequiresMountsFor=%s\n' "$MOUNT" > /etc/systemd/system/docker.service.d/nextcloud-share.conf
 systemctl daemon-reload
-mountpoint -q "$NFS_MOUNT" || mount "$NFS_MOUNT" \
-    || die "cannot mount NFS — is cloud-data bootstrapped and running?"
-[[ -d "$NFS_MOUNT/html" && -d "$NFS_MOUNT/data" ]] \
-    || die "shared html/data dirs missing on cloud-data"
+log "Mounting ${CLOUDDATA_IP}:/mnt/clouddata/nextcloud"
+# Here a wrong address should fail within a minute, not in a day.
+mountpoint -q "$MOUNT" || timeout 60 mount "$MOUNT" \
+    || die "cannot mount the NFS share — is cloud-data deployed and running?"
+[[ -d "$MOUNT/html" && -d "$MOUNT/data" ]] || die "html/ or data/ is missing on the share — deploy cloud-data again"
 
-# ── 3. Environment file ──────────────────────────────────────────────────
-if [[ ! -f .env ]]; then
-    cp .env.example .env
-    if [[ "$(hostname)" == "cloud1" ]]; then
-        sed -i 's|^#COMPOSE_PROFILES=cron|COMPOSE_PROFILES=cron|' .env
-        log "this is cloud1 → cron profile enabled"
-    fi
-    # first-install admin password (only used if this VM performs the install)
-    ADMIN_PW="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20)"
-    sed -i "s|^NEXTCLOUD_ADMIN_PASSWORD=.*|NEXTCLOUD_ADMIN_PASSWORD=${ADMIN_PW}|" .env
-    chown "$LOGIN_USER:$LOGIN_USER" .env
-    chmod 600 .env
-    log "created .env — NOW EDIT IT: paste POSTGRES_PASSWORD and REDIS_PASSWORD"
-    log "from cloud-data's .env. Admin password (first install only): ${ADMIN_PW}"
-else
-    log ".env already exists — leaving it alone"
-fi
-
-echo
-log "Next (as ${LOGIN_USER}, after re-login):"
-echo "  docker compose up -d --build"
-echo
-echo "Bring cloud1 up FIRST and let it finish installing (http://<ip>:8080)"
-echo "before starting cloud2 — full order in docs/10-cloud-stack.md"
+# ── .env ─────────────────────────────────────────────────────────────────
+env_init
+# Background jobs run on one server only.
+if [[ "$GUEST_NAME" == cloud1 ]]; then env_set COMPOSE_PROFILES cron; else env_set COMPOSE_PROFILES ""; fi
+for key in POSTGRES_PASSWORD REDIS_PASSWORD NEXTCLOUD_ADMIN_PASSWORD; do
+    [[ -n "$(env_get "$key")" ]] || die "$key did not arrive from cloud-data — deploy cloud-data again"
+done
+log "${GUEST_NAME} is ready"

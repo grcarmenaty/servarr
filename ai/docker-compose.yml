@@ -1,67 +1,78 @@
-# AI stack — Ollama (LLM inference) + Open WebUI (authenticated chat UI +
-# OpenAI-compatible API) + Whisper/Piper (local voice for Home Assistant).
-# Runs on CPU by default (docs/16); the VM stays migratable + HA.
+# AI server (docs/16): llama.cpp serves the model, Open WebUI is the login and
+# chat page in front of it, Whisper/Piper are the voice for Home Assistant.
+# Deployed by scripts/deploy-guest.sh ai. AI_PROFILE (cluster.env) selects the
+# preset file and, through COMPOSE_FILE in .env, the GPU overlay.
 #
-#   docker compose up -d
-#   # only if the GTX 960 is passed through to this VM (docs/16 appendix):
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
-#
-# Security model:
-#   - Ollama's native port 11434 has NO auth → published on 127.0.0.1 only.
-#   - All LAN/VPN access goes through Open WebUI (:3000 → chat.home.lan),
-#     which requires login; its /api endpoint requires per-user API keys.
-#   - Whisper/Piper (Wyoming protocol, :10300/:10301) are LAN-published for
-#     Home Assistant; they hold no data and take no commands beyond
-#     transcribe/speak.
+# Access:
+#   llama :8080       API key per client (secrets/llama_keys), aiops uses it
+#   Open WebUI :3000  accounts; its /api takes per-user keys
+#   Wyoming :10300/1  no login exists in that protocol; LAN only
 
 services:
-  ollama:
-    image: ollama/ollama:latest
-    container_name: ollama
+  llama:
+    # Pinned on purpose: a later build can drop the CUDA 12 variant that these
+    # old cards need. Change it together with docker-compose.gpu.yml (docs/16).
+    image: ghcr.io/ggml-org/llama.cpp:server-b13642
+    container_name: llama
     restart: unless-stopped
+    command:
+      - --models-preset
+      - /etc/llama/presets.ini
+      - --models-max
+      - "1"
+      - --api-key-file
+      - /run/secrets/llama_keys
     ports:
-      - "127.0.0.1:11434:11434"
+      - "8080:8080"
     volumes:
-      - /mnt/models/ollama:/root/.ollama
-    environment:
-      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
+      - /mnt/models/gguf:/models:ro
+      - ./presets/${AI_PROFILE}.ini:/etc/llama/presets.ini:ro
+      - ./secrets/llama_keys:/run/secrets/llama_keys:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui:v0.14.3
     container_name: open-webui
     restart: unless-stopped
     depends_on:
-      - ollama
+      - llama
     environment:
-      OLLAMA_BASE_URL: http://ollama:11434
-      WEBUI_URL: ${WEBUI_URL:-http://chat.home.lan}
-      # First run: leave signups on, create YOUR account (first user =
-      # admin), then set ENABLE_SIGNUP=false in .env and `docker compose
-      # up -d` again.
-      ENABLE_SIGNUP: ${ENABLE_SIGNUP:-true}
+      ENABLE_OLLAMA_API: "false"
+      OPENAI_API_BASE_URL: http://llama:8080/v1
+      OPENAI_API_KEY: ${LLAMA_KEY_WEBUI}
+      WEBUI_URL: http://chat.${DOMAIN}
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY}
+      # The first account becomes admin and closes sign-ups. These settings
+      # are stored in the database on first start: change them later in
+      # Admin Panel > Settings, not here.
+      ENABLE_SIGNUP: "true"
       DEFAULT_USER_ROLE: pending
+      ENABLE_API_KEYS: "true"
     ports:
       - "3000:8080"
     volumes:
-      - /opt/ai/config/open-webui:/app/backend/data
+      - /opt/ai/open-webui:/app/backend/data
 
-  # ── local voice for Home Assistant (Wyoming protocol — docs/16) ────────
-  whisper: # speech-to-text
-    image: rhasspy/wyoming-whisper:latest
+  whisper: # speech to text
+    image: rhasspy/wyoming-whisper:3.13.0
     container_name: whisper
     restart: unless-stopped
-    command: --model ${WHISPER_MODEL:-small-int8} --language ${WHISPER_LANGUAGE:-es}
+    command: --model ${WHISPER_MODEL} --language ${WHISPER_LANGUAGE}
     ports:
       - "10300:10300"
     volumes:
       - /mnt/models/whisper:/data
 
-  piper: # text-to-speech
-    image: rhasspy/wyoming-piper:latest
+  piper: # text to speech
+    image: rhasspy/wyoming-piper:2.5.7
     container_name: piper
     restart: unless-stopped
-    command: --voice ${PIPER_VOICE:-es_ES-davefx-medium}
+    command: --voice ${PIPER_VOICE}
     ports:
-      - "10301:10301"
+      - "10301:10200"
     volumes:
       - /mnt/models/piper:/data

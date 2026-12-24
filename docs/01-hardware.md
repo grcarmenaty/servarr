@@ -70,9 +70,13 @@ With 3-way replication (the only safe choice at this scale):
 usable ≈ (smallest node's OSD capacity) × safety margin
 ```
 
-Example: 3 nodes × 1 TB OSD each = 3 TB raw → **1 TB replicated**, of
-which you should use at most **~700 GB** so Ceph has room to recover when
-a disk fails.
+Example: 3 nodes × 1 TB OSD each = 3 TB raw → **1 TB replicated**.
+
+How much of that is safe to fill depends on the disks in a node. The data of a
+failed disk is rebuilt on the *other disks of the same node*, and Ceph stops
+rebuilding at 90%. With several equal disks per node, fill at most
+`0.9 × (disks − 1) / disks`, less some reserve. With a single disk per node nothing
+can be rebuilt until you replace it. For our disks the limit is 55% (docs/00).
 
 ## Network
 

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# lspci stub: FAKE_GPU=none|gtx960|p40|two, FAKE_DRIVER=<driver in use>
+gpu="${FAKE_GPU:-none}"; drv="${FAKE_DRIVER:-nouveau}"; args="$*"
+L=("00:01.0 0604: 1022:1470")
+case "$gpu" in
+    gtx960|two) L+=("01:00.0 0300: 10de:1401 (rev a1)" "01:00.1 0403: 10de:0fba (rev a1)") ;;&
+    p40|two)    L+=("0a:00.0 0302: 10de:1b38 (rev a1)") ;;
+esac
+slot="$(grep -oE '([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}(\.[0-7])?( |$)' <<<"$args" | head -1 | tr -d ' ')"; slot="${slot#0000:}"
+for l in "${L[@]}"; do
+    [[ -n "$slot" && "$l" != "$slot"* ]] && continue
+    [[ "$args" == *"10de:"* && "$l" != *"10de:"* ]] && continue
+    echo "$l"; [[ "$args" == *k* ]] && echo "	Kernel driver in use: $drv"
+done
+exit 0

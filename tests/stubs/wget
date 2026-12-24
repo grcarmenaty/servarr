@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Like the real one: "-O file" leaves a file behind even when it fails.
+echo "$FAKE_NODE wget $*" >> "$CALLS"
+while [[ $# -gt 0 ]]; do if [[ "$1" == -O ]]; then echo data > "$2"; fi; shift; done
+[[ "${FAIL_ON:-}" != wget ]] || exit 4

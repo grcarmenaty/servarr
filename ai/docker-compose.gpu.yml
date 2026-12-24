@@ -1,14 +1,11 @@
-# GPU overlay — ONLY when the GTX 960 is passed through to this VM
-# (docs/16 appendix; requires the NVIDIA driver + container toolkit, which
-# bootstrap.sh installs automatically when it detects the card).
+# GPU overlay, for AI_PROFILE=p40 and gtx960. bootstrap.sh adds it to
+# COMPOSE_FILE in .env, so plain "docker compose ..." always includes it.
 #
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
-#
-# 4 GB VRAM = full offload for ~3B models, partial offload for bigger ones;
-# Ollama splits between GPU and CPU automatically.
-
+# Must stay on the CUDA 12 variant: the CUDA 13 images do not support Pascal
+# (P40) or Maxwell (GTX 960).
 services:
-  ollama:
+  llama:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b13642
     deploy:
       resources:
         reservations:

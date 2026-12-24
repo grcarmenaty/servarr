@@ -1,313 +1,348 @@
-# 10 — Cloud Tier: Nextcloud (×2, load-balanced) + Firefly III
+# 10 — Cloud Tier: Nextcloud ×2, Firefly III and the Household Apps
 
-Nextcloud runs as **two simultaneous app servers on different nodes**,
-load-balanced by Caddy — kill either VM (or its node) and file syncs,
-web sessions, and mobile clients continue on the survivor without a
-blip. All state lives one layer down, on a shared-services VM.
+Three VMs. Two run Nextcloud, on different nodes, and Caddy spreads the requests
+over them. The third, cloud-data, holds everything they share, plus Firefly III,
+Paperless, Guacamole and a set of smaller apps.
 
 ```
                       http://cloud.home.lan
-                            │  (Caddy: least-connections,
-                            │   health-checked)
+                            │  Caddy: least connections,
+                            │  checks the health of both
               ┌─────────────┴─────────────┐
               ▼                           ▼
      ┌────────────────┐          ┌────────────────┐
-     │  cloud1 (203)  │          │  cloud2 (204)  │   stateless app VMs,
-     │  10.0.0.23     │          │  10.0.0.24     │   anti-affinity keeps
-     │  nextcloud+cron│          │  nextcloud     │   them on ≠ nodes
+     │  cloud1 (203)  │          │  cloud2 (204)  │   store nothing;
+     │  10.0.0.23     │          │  10.0.0.24     │   an HA rule keeps them
+     │ nextcloud+cron │          │ nextcloud      │   on different nodes
      └───────┬────────┘          └───────┬────────┘
-             │      NFS (html+data),     │
-             │      Postgres, Redis      │
+             │   NFS (code, config, files)
+             │   Postgres, Valkey (sessions and locks)
              └───────────┬───────────────┘
                          ▼
-                ┌─────────────────┐
-                │ cloud-data (202)│  Postgres 17 · Redis · NFS export
-                │ 10.0.0.22       │  Firefly III + importer
-                └─────────────────┘  500 GB data disk (backed up)
+                ┌──────────────────┐
+                │ cloud-data (202) │  the databases, the files
+                │ 10.0.0.22        │  and all other apps
+                └──────────────────┘  500 GB data disk, backed up
 ```
 
 | Service | Where | URL |
 |---------|-------|-----|
-| Nextcloud (×2) | cloud1/cloud2 :8080 | `http://cloud.home.lan` |
+| Nextcloud | cloud1, cloud2 :8080 | `http://cloud.home.lan` |
 | Firefly III | cloud-data :8082 | `http://money.home.lan` |
-| Firefly Importer | cloud-data :8081 | `http://money-import.home.lan` |
+| Bank importer | cloud-data :8081 | `https://money-import.home.lan` |
 | Paperless-ngx | cloud-data :8000 | `http://paperless.home.lan` |
 | SearXNG | cloud-data :8083 | `http://search.home.lan` |
-| Taiga | cloud-data :9000 | `http://taiga.home.lan` |
+| Guacamole (docs/15) | cloud-data :8085 | `http://desktop.home.lan` |
+| Taiga (optional) | cloud-data :9000 | `http://taiga.home.lan` |
+| Household apps | cloud-data | [table below](#household-apps) |
 
-(The "Redis" service is actually **Valkey** — BSD-licensed, protocol
-identical; Redis itself stopped being open source at 7.4. See docs/12.)
+The addresses and the domain on this page are the defaults of
+`scripts/cluster.env`. Change them there: the VMs get them on every deploy.
 
-## Why this works with two instances
+## What survives which failure
 
-- **Sessions & locks in Redis** — the Nextcloud image switches PHP
-  sessions to Redis automatically when `REDIS_HOST` is set, so either
-  backend can serve any request; no sticky sessions.
-- **Code + config + data on NFS** from cloud-data — both instances run
-  literally the same `config.php` and see the same files instantly.
-- **One database** in Postgres on cloud-data.
-- **Caddy health-checks** `/status.php` every 10 s and stops routing to
-  a dead backend within seconds (`fail_duration 15s`).
-- The cron/background-jobs container runs on **cloud1 only** (compose
-  profile) — jobs must not run twice.
+| What fails | Nextcloud |
+|------------|-----------|
+| cloud1 or cloud2, or a node that runs only one of those | keeps working; Caddy stops using the dead server within seconds |
+| the node with cloud-data or Caddy | down for a few minutes, until HA has restarted that guest elsewhere |
+| an upgrade of Nextcloud | down for a few minutes, see [below](#upgrading-nextcloud) |
 
-Honest asterisk: cloud-data itself is a singleton. It's HA-enrolled, so
-a node death means Nextcloud pauses ~2–3 minutes while it restarts
-elsewhere — the app tier survives *its* failures with zero downtime,
-the data tier self-heals. (True zero-downtime storage would mean
-Postgres replication + clustered file backend; out of homelab scope,
-sketched at the bottom.)
+So the pair protects against losing an app server. It does not make Nextcloud
+free of downtime, because cloud-data and Caddy exist once. Background jobs run on
+cloud1 only. While cloud1 is down they wait, and nothing is lost.
 
-## Storage & encryption
-
-- cloud-data's **500 GB data disk** holds `/mnt/clouddata/nextcloud`
-  (`html/` = code+config, `data/` = user files), exported over NFSv4 to
-  the two app IPs only. Personal files are **included in vzdump
-  backups** (unlike the re-acquirable media disk).
-- Encryption at rest is inherited from the LUKS-encrypted OSDs
-  (docs/05 §4) — Nextcloud data, database, everything. Skip Nextcloud's
-  server-side encryption app (breaks external storage + previews).
-- Remote access via WireGuard = encrypted in transit (docs/09).
+The two servers are the same Nextcloud: both use the code, `config.php` and files
+on the NFS share, one database, and sessions in Valkey (the BSD-licensed fork of
+Redis, docs/12). Any request can go to either one.
 
 ## Deploy
 
-```bash
-# on any cluster node — creates all three VMs:
-bash scripts/13-create-cloud-vms.sh --ha
-```
-
-Then bootstrap **in order**:
-
-**1. cloud-data** (10.0.0.22):
+On **every node**. Each creates only the VMs planned for it:
 
 ```bash
-scp -r cloud/data cloud@10.0.0.22:~/cloud-data
-ssh cloud@10.0.0.22
-cd cloud-data && sudo bash bootstrap.sh
-# re-login, then:
-docker compose up -d
+bash /root/servarr/scripts/13-create-cloud-vms.sh
 ```
 
-Bootstrap formats the data disk, sets up the NFS export, generates
-secrets, and **prints the POSTGRES/REDIS passwords** — you'll paste
-those into both app VMs.
-
-**2. cloud1** (10.0.0.23):
+Then on any one node, in this order:
 
 ```bash
-scp -r cloud/app cloud@10.0.0.23:~/cloud-app
-ssh cloud@10.0.0.23
-cd cloud-app && sudo bash bootstrap.sh     # mounts NFS, creates .env
-nano .env                                  # paste the two passwords
-docker compose up -d --build
+cd /root/servarr/scripts
+bash deploy-guest.sh cloud-data
+bash deploy-guest.sh cloud1
+bash deploy-guest.sh cloud2
+bash 20-enable-ha.sh           # HA, and the rule that keeps the pair apart
 ```
 
-Wait until `http://10.0.0.23:8080` shows the login page — the first
-instance installs Nextcloud into the shared directory (a few minutes).
-The admin password was printed by bootstrap (also in `.env`).
+There are no passwords to copy. cloud-data generates them, and the script passes
+them on to cloud1 and cloud2. cloud1 installs Nextcloud on its first start, which
+takes some minutes; the script waits for it.
 
-**3. cloud2** (10.0.0.24): same four commands as cloud1. It finds the
-finished install on NFS and just starts serving.
-
-**4. HA + anti-affinity** (any node):
+Log in at `http://cloud.home.lan` as `admin`. The password:
 
 ```bash
-bash scripts/20-enable-ha.sh
+ssh cloud@10.0.0.22 grep NEXTCLOUD_ADMIN_PASSWORD cloud-data/.env
 ```
 
-Verify the load balancing: `http://cloud.home.lan`, then
-`docker compose stop` on either app VM — refresh, you're still logged
-in and working.
+To check the pair, log in, then run `docker compose stop` in `~/cloud-app` on
+cloud1. Reload the page: you are still logged in. Start it again with
+`docker compose up -d`.
 
-## Wire the media library in (the shared folder)
+If cloud-data's first start fails on one app, Nextcloud is not affected. Its two
+databases start before all other apps, so you can deploy cloud1 and cloud2 and
+look at the failing app later. A long first start is normal: about 20 images are
+downloaded and every app prepares its database.
 
-Once, in the **servarr** VM: `sudo bash setup-samba.sh`. Then as the
-Nextcloud admin: *Apps* → enable **External storage support** →
-*Administration → External storage*:
+### Settings
 
-- Folder name `Media`, type **SMB/CIFS** (the custom image ships the
-  SMB client), host `10.0.0.20`, share `media`, username `media` + the
-  SMB password.
+Settings are in `.env`, in `~/cloud-data` and `~/cloud-app`. After a change run
+`docker compose up -d` there. Do not edit `docker-compose.yml` in the VM: the next
+deploy overwrites it. Two things not to change after the first start:
 
-Full read/write on the same files Jellyfin and the *arrs use, from
-both app instances identically. New files land owned by the `media`
-user (`force user`), so *arr hardlinks keep working.
+- `POSTGRES_PASSWORD`. Nextcloud keeps its own copy in `config.php`.
+- `DOMAIN`, if you use the family chat. A Matrix server cannot change its name.
 
-## Firefly III first run
+## Storage, backup, access
 
-`http://money.home.lan` → register (**first account = owner**), create
-your asset accounts, then wire up your banks below.
+- Everything is under `/mnt/clouddata` on the 500 GB data disk: Nextcloud's files
+  (`nextcloud/`), documents (`paperless/`), and the databases and data of all apps
+  (`config/`). That disk is part of the backups (docs/09). Only the Docker images
+  are on the root disk.
+- The disks are encrypted by Ceph (docs/05). Leave Nextcloud's own server-side
+  encryption off; it causes trouble with external storage and previews.
+- Postgres and Valkey accept connections from cloud1 and cloud2 only.
+  `db-firewall.sh` sets this up before Docker starts. Each app has its own
+  database user, which cannot open the databases of the others.
+- The NFS share is exported to those two addresses only.
+- After a power cut, cloud1 and cloud2 wait until cloud-data is up before they
+  start Docker.
 
-## Connecting your banks
+## The media library in Nextcloud
 
-The Data Importer (`http://money-import.home.lan`) is pre-wired for
-three providers — between them, essentially every bank you can hold:
+Once, in the servarr VM: `cd ~/servarr && sudo bash setup-samba.sh` (docs/08).
+Then as Nextcloud admin enable the app *External storage support* and open
+*Administration settings → External storage*:
 
-| Provider | Coverage | Status |
-|----------|----------|--------|
-| **Enable Banking** | ~2,500 EEA banks — Revolut, N26, BBVA, Santander, CaixaBank, ING, bunq… | primary; free "restricted mode" for your own accounts |
-| GoCardless Bank Account Data | similar EEA coverage | legacy — only if you already hold an account (new signups restricted) |
-| CSV / camt.053 files | **any bank on earth** | universal fallback; most banks export CSV |
+| Field | Value |
+|-------|-------|
+| Folder name | `Media` |
+| External storage | SMB/CIFS |
+| Host, share | `10.0.0.20`, `media` |
+| Username, password | `media` and the password you gave `setup-samba.sh` |
 
-(Salt Edge/Spectre lost its free tier in late 2025 and is being removed
-from the importer — ignore older guides recommending it.)
+These are the same files that Jellyfin and the *arrs use, readable and writable.
 
-### Enable Banking setup (once)
+## Firefly III
 
-1. Register at [enablebanking.com](https://enablebanking.com) → create
-   an **application** (redirect URL: `http://money-import.home.lan/`) —
-   you get an *Application ID* and a private **PEM key**.
-2. On cloud-data, drop the key at
-   `/opt/cloud/config/firefly-importer/keys/enablebanking.pem`, then in
-   `.env` set `ENABLE_BANKING_APP_ID=...` and uncomment
-   `ENABLE_BANKING_PRIVATE_KEY_FILE=/keys/enablebanking.pem`.
-3. In Firefly (*Options → Profile → OAuth*) create a **Personal Access
-   Token** → paste into `.env` as `FIREFLY_ACCESS_TOKEN`.
-4. `docker compose up -d` to reload the importer.
+Open `http://money.home.lan` and register. The first account is the owner. Create
+your asset accounts, then connect your banks.
 
-Per bank: importer UI → *Enable Banking* → pick the bank → approve in
-the bank's own app/site → map accounts → import. At the end, **save the
-import configuration** — download the JSON and drop it into
-`/opt/cloud/config/firefly-importer/import/`.
+### Connecting your banks
 
-### Automatic daily sync
+| Provider | Covers | Use it when |
+|----------|--------|-------------|
+| **Enable Banking** | banks in the EEA, Revolut included | the normal choice. Free for your own accounts ("restricted mode") |
+| GoCardless Bank Account Data | banks in the EEA | you already have an account there |
+| CSV or camt.053 file | any bank that can export one | your bank is not covered |
 
-Bootstrap installed a cron job that hits the importer's `/autoimport`
-endpoint at **06:30 daily** — every saved JSON config in the `import/`
-dir re-runs unattended, and Firefly's duplicate detection keeps
-overlapping pulls harmless. So: connect each bank once through the UI,
-save its config, and transactions flow in every morning.
+⚠ The importer has no login of its own. Anyone on your LAN or VPN who opens it can
+use the access you give it below.
 
-PSD2 realities that apply to *any* provider (not the importer's fault):
+**Set up Enable Banking**, once:
 
-- Bank consents expire every **90–180 days** — the bank stops answering
-  until you re-approve in the importer UI. Set a recurring reminder (or
-  add an Uptime Kuma "push" monitor the cron pings on success — it'll
-  alert when imports quietly stop).
-- Free tiers rate-limit polling to a few syncs per account per day —
-  once daily is exactly the intended cadence.
+1. Install Caddy's certificate on the computer you use for this (docs/09). Enable
+   Banking insists on https for real accounts.
+2. Sign up at [enablebanking.com](https://enablebanking.com) and register an
+   application. Environment: *Production*. Redirect URL, exactly:
+   `https://money-import.home.lan/eb-callback`. You get an application ID and a
+   private key file (`.pem`).
+3. In their control panel choose *Activate by linking accounts* and link each of
+   your bank accounts. Accounts that are not linked there are never sent to you.
+4. Copy the key file to the VM and give it to the importer:
 
-### Banks that resist (or non-EEA)
+   ```bash
+   scp KEY.pem cloud@10.0.0.22:eb.pem
+   ssh cloud@10.0.0.22
+   sudo install -o 33 -g 33 -m 400 eb.pem /mnt/clouddata/config/firefly-importer/keys/enablebanking.pem
+   rm eb.pem
+   ```
 
-Export CSV from the bank's app → importer UI → *File import*. The first
-run you map columns by hand; save the config and subsequent statements
-are two clicks (or drop the CSV next to its config in `import/` and let
-the nightly run eat it). Works for literally any bank, brokerage, or
-crypto exchange that can produce a CSV.
+5. In Firefly open `http://money.home.lan/profile/oauth` and create a
+   **Personal Access Token**.
+6. In `~/cloud-data/.env` set `ENABLE_BANKING_APP_ID` and `FIREFLY_ACCESS_TOKEN`,
+   then run `docker compose up -d`.
+
+**For each bank**: open the importer, choose *Enable Banking*, pick the bank,
+approve in the bank's app or site, assign the accounts, import. At the end
+download the import configuration, a `.json` file. Copy it to the VM and put it
+in the import directory:
+
+```bash
+sudo install -o 33 -g 33 -m 600 mybank.json /mnt/clouddata/config/firefly-importer/import/
+```
+
+**Every day at 06:30** a timer runs all saved configurations again. Transactions
+that Firefly already has are skipped.
+
+```bash
+sudo systemctl start bank-import       # run it now
+journalctl -u bank-import -n 20        # result of the last runs, with the reason of a failure
+systemctl list-timers bank-import      # next run
+```
+
+Your consent at the bank expires, usually after 90 to 180 days. The run then fails
+with an error in that journal until you approve again in the importer. Set a
+reminder in your calendar. Banks also limit how often you may ask per day; once is
+fine.
+
+**CSV files**: importer → *File import*. The first time you say what each column
+means. Save the configuration for the next time.
+
+(Not tested here: the Enable Banking steps need a real bank account. The daily
+run was tested with a CSV file.)
 
 ## Paperless-ngx (documents)
 
-Lives on cloud-data (`http://paperless.home.lan`, login `admin` + the
-password bootstrap generated into `.env`). Scan/photograph any
-document → drop it in — Paperless OCRs it (language via
-`PAPERLESS_OCR_LANGUAGE` in `.env`), tags it, and makes it full-text
-searchable. Three ways in:
+`http://paperless.home.lan`, user `admin`, password: `grep PAPERLESS_ADMIN
+~/cloud-data/.env`. It only answers under that name, not under the IP address.
 
-- web UI upload, or the mobile app
-  ([paperless-mobile](https://github.com/paperless-ngx/paperless-mobile))
-- the **consume folder**: anything written to
-  `/mnt/clouddata/paperless/consume` is ingested automatically — point
-  a network scanner at it, or expose it through Nextcloud
-- email ingestion (*Settings → Mail*) if you give it a mailbox
+It reads the text in a scan or photo, tags the document and makes it searchable.
+Three ways in:
 
-Storage is on the backed-up cloud-data disk; the `export/` dir +
-`document_exporter` gives a portable dump for extra safety.
+- upload in the browser or with one of the
+  [phone apps](https://github.com/paperless-ngx/paperless-ngx/wiki/Related-Projects)
+- put files into `/mnt/clouddata/paperless/consume` on cloud-data, for example
+  from a network scanner
+- by mail: *Settings → Mail*
+
+English, German, French, Italian and Spanish are built in. Set the one to use in
+`PAPERLESS_OCR_LANGUAGE`; two at once is `spa+eng`. Install others with
+`PAPERLESS_OCR_LANGUAGES`.
+
+For a copy that does not depend on Paperless:
+`docker exec paperless document_exporter ../export` writes all documents to
+`/mnt/clouddata/paperless/export`.
 
 ## SearXNG (private web search)
 
-`http://search.home.lan` — a metasearch engine that queries
-Google/Bing/DDG/Wikipedia/etc. on your behalf and returns merged
-results with **no tracking, no profiling, no ads**. Zero accounts by
-design (your searches stay anonymous even at home).
+`http://search.home.lan` asks other search engines for you and combines the
+results, without accounts or tracking.
 
-- **Set it as the browser default**: most browsers → add custom search
-  engine → `http://search.home.lan/search?q=%s`. Works on phones over
-  WireGuard too.
-- **Tune engines**: first visit → *Preferences* (per-browser via
-  cookie), or globally in `/opt/cloud/config/searxng/settings.yml`
-  (created on first run) + `docker compose restart searxng`.
-- **Enable the JSON API** (needed for the AI assistant's web search,
-  docs/16): in `settings.yml` add `json` under `search: formats:`,
-  restart.
+- As the browser's search engine: `http://search.home.lan/search?q=%s`
+- Settings for yourself: *Preferences* on the page. For everyone:
+  `/mnt/clouddata/config/searxng/settings.yml`, then
+  `docker compose restart searxng`.
+- The JSON output that the AI assistant uses (docs/16) is already on.
 
-## Household apps (batteries included)
+## Household apps
 
-cloud-data's compose also runs a set of small self-hosted apps — each
-authenticated, each behind its own hostname, all sharing the VM's RAM:
+| App | URL | What | First steps |
+|-----|-----|------|-------------|
+| Karakeep | `bookmarks.home.lan` | bookmarks, read-it-later | sign up, then set `KARAKEEP_DISABLE_SIGNUPS=true` |
+| Mealie | `recipes.home.lan` | recipes, meal planning | ⚠ log in as `changeme@example.com` / `MyPassword`, change both at once |
+| Grocy | `grocy.home.lan` | groceries, chores, expiry dates | ⚠ log in as `admin` / `admin`, change the password at once |
+| BookStack | `wiki.home.lan` | household wiki | ⚠ log in as `admin@admin.com` / `password`, change both at once |
+| Homebox | `inventory.home.lan` | home inventory | register, then set `HOMEBOX_ALLOW_REGISTRATION=false` |
+| FreshRSS | `rss.home.lan` | news reader | go through the setup page at once: whoever opens it first becomes admin |
+| ArchiveBox | `archive.home.lan` | local copies of web pages | user `admin`, password `ARCHIVEBOX_ADMIN_PASSWORD` in `.env` |
+| Element | `https://element.home.lan` | family chat (Matrix) | see below |
 
-| App | URL | What | First-run note |
-|-----|-----|------|----------------|
-| Karakeep | `bookmarks.home.lan` | bookmarks / read-it-later, AI tagging | sign up (first user); then `DISABLE_SIGNUPS=true`. Optional: point its AI at the assistant (below) |
-| Mealie | `recipes.home.lan` | recipes + meal planning | create the first user (signup then closes) |
-| Grocy | `grocy.home.lan` | groceries, chores, stock, expiry | default login `admin`/`admin` → change it |
-| Homebox | `inventory.home.lan` | home inventory (boxes, warranties) | register; then set `HBOX_OPTIONS_ALLOW_REGISTRATION=false` |
-| FreshRSS | `rss.home.lan` | RSS/news reader | guided install wizard on first visit |
-| ArchiveBox | `archive.home.lan` | permanent local copies of web pages | `docker exec archivebox archivebox manage createsuperuser` |
-| BookStack | `wiki.home.lan` | household wiki/documentation | default `admin@admin.com`/`password` → change immediately |
-| Element + Conduit | `element.home.lan` | Matrix family chat (federation off) | register in Element with `MATRIX_REGISTRATION_TOKEN` from `.env`; server `matrix.home.lan` |
+⚠ Four apps start with a published default password: **Mealie, Grocy, BookStack
+and Guacamole** (docs/15). Until you change it, anyone on your LAN or VPN can log
+in as admin. All other passwords and keys are random, in `~/cloud-data/.env`.
 
-**Karakeep + your own AI**: uncomment the `OPENAI_*` lines in the
-compose, set the base URL to `http://10.0.0.27:3000/api` and an Open
-WebUI API key (docs/16) — bookmarks get summarized and auto-tagged by
-your local model, nothing sent to any vendor.
+### Family chat
 
-All secrets are generated by `bootstrap.sh`; none ship as real
-defaults. These are convenience apps — none is HA-critical, but they
-ride cloud-data's HA for free.
+Install Caddy's certificate on each device first (docs/09): Element does not run
+on a page without https. Then open `https://element.home.lan`, choose *Create
+account* and enter `MATRIX_REGISTRATION_TOKEN` from `.env` when asked. For the
+phone app the server is `https://matrix.home.lan`; an app that ignores
+certificates you installed yourself cannot connect, the browser can.
 
-**First-boot note**: cloud-data runs ~27 containers (this compose +
-Taiga's 7) and is sized at 16 GB for it (docs/06). On the very first
-`docker compose up -d` everything initializes, migrates databases, and
-builds search indexes at once — expect a few minutes of high load and
-let it settle before judging. If a container is stuck restarting, bring
-the stack up in waves (`docker compose up -d db redis` first, then the
-rest) rather than assuming a failure. Steady-state RAM is far below the
-first-boot spike.
+The chat server does not talk to other Matrix servers.
 
-## Taiga (project management)
+### Karakeep with your own AI
 
-Kanban/scrum boards, epics, sprints, wiki — for the household projects
-that outgrow a notes app (this build itself would fit). Deployed from
-Taiga's **official `taiga-docker`** stack (it brings its own Postgres +
-RabbitMQ; upstream stays authoritative):
+Off by default. Create an API key in Open WebUI (docs/16), set it as
+`KARAKEEP_AI_KEY` in `~/cloud-data/.env` and run `docker compose up -d`. New text
+bookmarks and web pages then get tags from your own model. On a CPU this takes a
+while per bookmark; it runs in the background.
+
+## Taiga (project boards)
+
+Optional, about nine more containers. In cloud-data:
 
 ```bash
-# on cloud-data, after the main stack is up:
-sudo bash setup-taiga.sh
-# then, once taiga-back is healthy (~1 min):
-cd /opt/taiga-docker && ./taiga-manage.sh createsuperuser
+cd ~/cloud-data && sudo bash setup-taiga.sh
+# a minute later, create your admin account:
+cd /opt/taiga-docker && sudo docker compose exec taiga-back python manage.py createsuperuser
 ```
 
-Log in at `http://taiga.home.lan`. Notes:
+Then log in at `http://taiga.home.lan`. Nobody can register by themselves: add
+users at `http://taiga.home.lan/admin/`. There is no mail server, so invitations
+end up in `docker logs` of the `taiga-back` container. Real mail settings go into
+`/opt/taiga-docker/.env`. Run the script again after a change of `DOMAIN`.
 
-- Public registration is off; add users via `/admin/` (Django admin).
-- No SMTP at home → invite/notification emails print to
-  `docker logs taiga-back` instead of sending. Wire real SMTP later in
-  `/opt/taiga-docker/.env` if you ever want email.
-- Upgrades: `cd /opt/taiga-docker && git pull && docker compose pull &&
-  docker compose up -d`.
+## Updates
 
-## Upgrades — the one multi-instance gotcha
+Versions are pinned, because a new version of most of these apps converts its data
+and there is no way back except a backup. To raise one:
 
-Never run two *different* Nextcloud versions against the shared
-directory. Order:
+1. Read the release notes of the app.
+2. Back up VM 202 (docs/09).
+3. Change the version in `cloud/data/docker-compose.yml` in the repo (Taiga: at the
+   top of `cloud/data/setup-taiga.sh`) and copy the repo to a node.
+4. Run `bash deploy-guest.sh cloud-data` there. For Taiga also run
+   `setup-taiga.sh` in the VM again.
+5. In the VM remove the old images: `docker image prune -af`.
+
+| Image | Pay attention to |
+|-------|------------------|
+| `postgres:17`, `mariadb:11.8`, `valkey:8-alpine` | small updates arrive with the command below. A new **major** version of Postgres does not read the old files: dump and restore |
+| `karakeep` + `meilisearch` | raise both together, to the pair in Karakeep's own `docker-compose.yml` for that release |
+| `guacamole` + `guacd` | same version for both; new versions can need a schema upgrade script |
+| `archivebox` | 0.7.4 is the last stable release. `latest` is a pre-release |
+| `paperless-ngx`, `firefly`, `mealie`, `bookstack` and the rest | do not skip major versions |
+
+Small updates, for the images without an exact version:
 
 ```bash
-# cloud2: stop serving
-docker compose down
-# cloud1: upgrade (runs the migration on the shared html)
-docker compose build --pull && docker compose up -d
-# → wait until the web UI is back and healthy, then cloud2:
-docker compose build --pull && docker compose up -d
+cd ~/cloud-data && docker compose pull && docker compose up -d && docker image prune -f
 ```
 
-(While cloud2 is down Caddy routes everything to cloud1 — zero user
-downtime for minor updates.)
+A new app that needs Postgres gets a line in `cloud/data/init-dbs.sh`. The next
+deploy creates its database.
+
+### Upgrading Nextcloud
+
+Plan a few minutes without Nextcloud. Two rules: **one major version at a time**
+(35 → 36, never 35 → 37), and never two different versions running on the shared
+files.
+
+1. In Nextcloud check that your apps support the new version. Back up VM 202.
+2. Change the version in `cloud/app/nextcloud/Dockerfile` and copy the repo to a
+   node.
+3. Stop cloud2:
+
+   ```bash
+   ssh cloud@10.0.0.24 'cd cloud-app && docker compose down'
+   ```
+
+4. On the node, upgrade cloud1. This converts the shared files and the database.
+   When the command returns, Nextcloud is back:
+
+   ```bash
+   bash deploy-guest.sh cloud1
+   ```
+
+5. Then start cloud2 with the same version: `bash deploy-guest.sh cloud2`.
+
+If an upgrade fails, read `docker logs nextcloud` on cloud1. There is no
+downgrade: the way back is the backup of VM 202 and the old version number.
 
 ## If you ever need more
 
-- Third app instance: add a VM, mount NFS, same compose, add its IP to
-  the Caddy block and `NEXTCLOUD_TRUSTED_DOMAINS`.
-- Removing the cloud-data singleton: Postgres streaming replication +
-  Patroni, Redis Sentinel, and CephFS-backed data — real infrastructure,
-  only worth it well beyond household scale.
+- **A third Nextcloud server** needs changes in several places: another VM in
+  `cluster.env`, `deploy-guest.sh` and `scripts/13`, its address in the NFS export
+  and `db-firewall.sh` of cloud-data, and in the Caddyfile.
+- **No single cloud-data** would take replicated Postgres, a Valkey failover and
+  files on CephFS. That is a different project, and hard to justify at home.

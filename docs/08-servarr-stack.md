@@ -1,19 +1,21 @@
 # 08 — The Servarr Media Stack
 
-One Debian VM on the cluster runs the whole media stack in Docker
-Compose. Its disks live on Ceph, so the VM live-migrates and can be
-HA-protected like anything else.
+One Debian VM runs the whole media stack in Docker Compose. Its disks live on
+Ceph, so it live-migrates and can be under HA like any other guest.
+
+`home.lan`, the IP addresses and the sizes on this page are the defaults of
+`scripts/cluster.env`. The stack takes them from there.
 
 ## What runs where
 
 | Service | Port | Job |
 |---------|------|-----|
 | Jellyfin | 8096 | media server (the thing you watch) |
-| Audiobookshelf | 13378 | audiobook + podcast server (apps on every platform) |
-| Kavita | 5000 | ebooks, comics & manga reader/server |
+| Audiobookshelf | 13378 | audiobook + podcast server |
+| Kavita | 5000 | ebooks, comics & manga reader |
 | ErsatzTV | 8409 | builds live "TV channels" from your library (`tv.home.lan`) |
 | RomM | 8095 | retro-game ROM library manager (`games.home.lan`) |
-| Jellyseerr | 5055 | request portal (the thing family asks for movies with) |
+| Seerr | 5055 | request portal (the thing family asks for movies with) |
 | Sonarr | 8989 | TV — monitors, grabs, renames, imports |
 | Radarr | 7878 | movies — same |
 | Lidarr | 8686 | music — same |
@@ -21,306 +23,357 @@ HA-protected like anything else.
 | Bazarr | 6767 | subtitles for what Sonarr/Radarr import |
 | LazyLibrarian | 5299 | books/audiobooks/magazines automation — the Readarr substitute |
 | Kapowarr | 5656 | comics automation — monitors series, fetches issues for Kavita |
-| qBittorrent | 8080 | torrent download client — **qbittorrent-nox** (headless; the web UI is its only interface) |
-| NZBGet | 6789 | Usenet download client (NZB) — complements qBittorrent |
+| qBittorrent | 8080 | torrent client, headless. **Off until you set up the VPN** (§ Torrent VPN) |
+| NZBGet | 6789 | Usenet download client (NZB) |
 | FlareSolverr | 8191 | solves Cloudflare challenges for Prowlarr |
-| Gluetun (optional) | — | Proton VPN tunnel + kill switch in front of qBittorrent (§ Torrent VPN) |
+| gluetun | — | Proton VPN tunnel + kill switch, runs together with qBittorrent |
+| Vaultwarden, Syncthing | 8222, 8384 | optional (§ Extras) |
 
 ## Storage design
 
-Two virtual disks on `vm-pool` (Ceph RBD):
+Two virtual disks on Ceph:
 
-- **scsi0, 32 GB** — OS, Docker, and all app configs
-  (`/opt/servarr/config`). Small, fast, included in vzdump backups.
-- **scsi1, ~5 TB (thin)** — one big XFS filesystem at `/mnt/data`,
-  **excluded** from vzdump (`backup=0` — you don't want 5 TB backups;
-  the media is re-acquirable, the replication already survives hardware
-  death).
-
-Everything media-related lives under the single `/mnt/data` filesystem
-in the TRaSH-guides layout, so a finished download is **hardlinked**
-into the library instantly — no copy, no double disk usage, seeding
-continues:
+- **scsi0, 64 GB** — OS, Docker images and all app configs and databases
+  (`/opt/servarr/config`). Included in vzdump backups.
+- **scsi1, 2500 GB (thin)** — one big XFS filesystem at `/mnt/data`,
+  **excluded** from vzdump (`backup=0`): the media can be downloaded again, and
+  replication already covers a dead disk. It does not cover a file you delete.
 
 ```
 /mnt/data
-├── torrents/{movies,tv,music,audiobooks}       ← qBittorrent writes here
-├── usenet/{movies,tv,music,books}              ← NZBGet writes here
-└── media/{movies,tv,music,audiobooks,podcasts} ← libraries live here
+├── torrents/{movies,tv,music,audiobooks,books,comics}   ← qBittorrent, Kapowarr
+├── usenet/{intermediate,completed}                      ← NZBGet
+├── media/{movies,tv,music,audiobooks,podcasts,books,comics,roms}   ← libraries
+├── cache/{jellyfin,ersatztv,romm}   ← transcodes and box art, safe to lose
+└── sync/                            ← Syncthing (extras). NOT backed up!
 ```
 
-Both download clients live under the same `/data` filesystem as the
-libraries, so a finished download — torrent **or** Usenet — hardlinks
-into the library instantly regardless of which client fetched it.
+This is the TRaSH-guides layout. Downloads and libraries share one filesystem,
+so a finished torrent is **hardlinked** into the library: no copy, no double
+disk use, and seeding continues. A Usenet download does not seed, so it is
+simply moved, which is instant too.
 
-Why an RBD data disk instead of CephFS? The VM sits on the LAN and can't
-reach the Ceph mesh (10.10.10.x), so it can't mount CephFS directly —
-and a block disk is fully supported by live migration and HA with zero
-extra plumbing. Single consumer is fine because *this VM is* the media
-stack; if something else ever needs the files, add a Samba/NFS container
-here rather than a second mount elsewhere.
+Why a block disk instead of CephFS? The VM sits on the LAN and cannot reach the
+Ceph mesh (10.10.10.x), so it cannot mount CephFS. If something else needs the
+files, use the SMB share (§ Sharing the library).
 
-## 1. Create the VM
+## 1. Create and deploy
 
-On any cluster node (settings in `scripts/cluster.env` — VMID 200,
-6 cores, 16 GB RAM, IP 10.0.0.20):
+The VM's settings (ID 200, cores, RAM, sizes, IP, node) are in
+`scripts/cluster.env`. Run the create script on every node; only the planned
+node creates the VM. Then deploy from any one node:
 
 ```bash
-bash scripts/10-create-servarr-vm.sh          # or --ha to enroll in HA now
+bash /root/servarr/scripts/10-create-servarr-vm.sh   # on every node
+bash /root/servarr/scripts/deploy-guest.sh servarr   # on one node
 ```
 
-The script downloads the Debian 13 cloud image, creates the VM with both
-disks, and injects your SSH key + static IP via cloud-init. First boot
-takes a minute (cloud-init runs a package upgrade).
+`deploy-guest.sh` copies `servarr/` to `~/servarr` in the VM and runs
+`bootstrap.sh` there. That installs Docker, formats and mounts the media disk,
+creates the folders, writes `.env` with generated passwords, and gives
+qBittorrent and NZBGet a first configuration with the right paths. Then it
+starts the stack. The first run downloads about 20 images.
 
-## 2. Bootstrap inside the VM
+Run it again whenever you change a file in `servarr/` or a value in
+`cluster.env`. It keeps `.env`, your app settings and your data.
 
-```bash
-# from a cluster node (or anywhere with the key):
-scp -r servarr media@10.0.0.20:~
-ssh media@10.0.0.20
-cd servarr && sudo bash bootstrap.sh
-```
+**Your own changes.** Settings go in `~/servarr/.env` in the VM. Do not edit the
+compose files there, the next deploy overwrites them: edit them in the repo, or
+put additions in `~/servarr/docker-compose.override.yml` in the VM, which the
+deploy leaves alone and includes.
 
-Installs Docker, formats the 5 TB disk as XFS and mounts it at
-`/mnt/data`, creates the directory tree, and generates `.env` from the
-example. **Log out and back in** (docker group), review `.env`
-(timezone; VPN credentials if you'll use the VPN overlay).
+## 2. Turn on torrents (VPN)
 
-## 3. Start the stack
+Do § Torrent VPN now if you want torrents. Without a VPN key qBittorrent does
+not exist, so nothing can torrent from your home IP by accident. If you only use
+Usenet, skip it.
 
-```bash
-docker compose up -d
-# or, with the VPN in front of qBittorrent (recommended for torrents):
-docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
-```
+## 3. First-run checklist (order matters)
 
-## 4. First-run checklist (order matters)
+Work through `http://10.0.0.20:<port>`, soon after the deploy: until you set a
+login, anyone on your LAN can open these apps. FlareSolverr and ErsatzTV have no
+login of their own.
 
-Work through `http://10.0.0.20:<port>` for each service:
+Between themselves the containers use service names (`sonarr`, `qbittorrent`,
+`nzbget`…), never `localhost`.
 
-1. **qBittorrent** (8080) — temporary admin password is in
-   `docker logs qbittorrent`; set a real one (*Tools → Options →
-   Web UI*). Set *Default Save Path* to `/data/torrents`, and
-   per-category paths: `movies` → `/data/torrents/movies`, `tv` →
-   `/data/torrents/tv`, `music` → `/data/torrents/music`.
-2. **qBittorrent alternative — NZBGet** (6789) — *only if you use
-   Usenet* (see the box below). Default login `nzbget`/`tegbzn6789` →
-   change it. *Settings → Paths → MainDir* = `/data/usenet`. Add your
-   Usenet **provider** under *News-Servers* (host/port/user/pass from
-   your subscription). Indexers come from Prowlarr, next.
-3. **Prowlarr** (9696) — set auth; add your indexers (torrent **and/or**
-   Usenet — Prowlarr syncs both). Under *Settings → Indexers* add
-   FlareSolverr: `http://flaresolverr:8191` (tag indexers that need it).
-4. **Sonarr** (8989) — *Settings → Media Management*: add root folder
-   `/data/media/tv`. *Download Clients*: add qBittorrent (host
-   `qbittorrent`, ⚠ `gluetun` with the VPN overlay, port 8080, category
-   `tv`) **and/or** NZBGet (host `nzbget`, port 6789, category `tv`).
-   Sonarr uses whichever has the release; Usenet is preferred when both
-   do. Confirm *Settings → Importing → Use Hardlinks* is on (default).
-5. **Radarr** (7878) — same, with root folder `/data/media/movies` and
-   category `movies` (on both download clients you added).
-6. **Lidarr** (8686) — same, with root folder `/data/media/music` and
-   category `music`.
+1. **qBittorrent** (8080) — user `admin`, temporary password in
+   `docker logs qbittorrent`. Set your own under *Tools → Options → WebUI*;
+   until you do, a new temporary one is made at every start. The save path
+   `/data/torrents` and the categories `movies`, `tv`, `music`, `audiobooks` and
+   `books` are already there. Leave *Bypass authentication for clients on
+   localhost* ticked, the VPN container needs it.
+2. **NZBGet** (6789) — *only if you use Usenet* (§ Usenet vs torrents). User
+   `nzbget`, password: `grep NZBGET ~/servarr/.env` in the VM. (Guides mention
+   `tegbzn6789`; this stack replaces that public default.) Change it later under
+   *Settings → Security*. The paths and the categories `movies`, `tv`, `music`
+   and `books` are already set. Add your **provider** under *Settings →
+   News-Servers*.
+3. **Prowlarr** (9696) — set a login. If an indexer needs FlareSolverr, add it
+   under *Settings → Indexers* with host `http://flaresolverr:8191` and a tag,
+   and give the indexer the same tag. Then add your indexers, torrent and/or
+   Usenet.
+4. **Sonarr** (8989) — set a login. *Settings → Media Management*: add the root
+   folder `/data/media/tv`. *Settings → Download Clients*: add qBittorrent (host
+   `qbittorrent`, port 8080, your login, category `tv`) and/or NZBGet (host
+   `nzbget`, port 6789, category `tv`). *Use Hardlinks instead of Copy* under
+   *Media Management* is on by default; leave it on.
+5. **Radarr** (7878) — same, root folder `/data/media/movies`, category
+   `movies`.
+6. **Lidarr** (8686) — same, root folder `/data/media/music`, category `music`.
 7. Back in **Prowlarr** — *Settings → Apps*: add Sonarr
-   (`http://sonarr:8989` + its API key from *Settings → General*),
-   Radarr (`http://radarr:7878`), and Lidarr (`http://lidarr:8686`).
-   Prowlarr now pushes all indexers to all three.
-8. **Bazarr** (6767) — connect Sonarr and Radarr (same URLs/API keys),
-   pick subtitle providers and languages.
+   (`http://sonarr:8989`), Radarr (`http://radarr:7878`) and Lidarr
+   (`http://lidarr:8686`), each with its API key from *Settings → General*. The
+   Prowlarr address is `http://prowlarr:9696`. Prowlarr now pushes its indexers
+   to all three.
+8. **Bazarr** (6767) — set a login, connect Sonarr and Radarr (host `sonarr` /
+   `radarr`, same ports and API keys), choose subtitle providers and languages.
 9. **Jellyfin** (8096) — run the wizard; add libraries: *Movies* →
    `/data/media/movies`, *Shows* → `/data/media/tv`, *Music* →
    `/data/media/music`.
-10. **Jellyseerr** (5055) — sign in with Jellyfin, connect Sonarr and
-   Radarr (URLs + API keys, default profiles/root folders). Family
-   requests → auto-download → appears in Jellyfin. (Music requests
-   aren't supported — add music directly in Lidarr.)
+10. **Seerr** (5055) — sign in with Jellyfin (`http://jellyfin:8096`), connect
+    Sonarr and Radarr (host names as above, API keys, default profile and root
+    folder). A family request now downloads by itself and appears in Jellyfin.
+    Music is added directly in Lidarr.
 11. **Audiobookshelf** (13378) — create the admin account; add libraries
-   `/audiobooks` and `/podcasts`. Audiobook acquisition has no
-   Sonarr-equivalent (Readarr is retired): add **AudioBook Bay** as an
-   indexer in Prowlarr (needs FlareSolverr), search from Prowlarr,
-   send grabs to qBittorrent with category `audiobooks` (save path
-   `/data/torrents/audiobooks`), then move/organize into
-   `/data/media/audiobooks` — Audiobookshelf's *Match* tool fixes
-   metadata on import.
-12. **Kavita** (5000) — create the admin account; add libraries
-    `/books` (type *Book*) and `/comics` (type *Comic* — Kapowarr fills
-    this one automatically).
-13. **LazyLibrarian** (5299) — the Readarr substitute: *Config →
-    Downloaders* → qBittorrent (host `qbittorrent`/`gluetun`, category
-    `books`) or NZBGet if you use Usenet; *Providers* → add your torznab
-    indexers straight from Prowlarr (each Prowlarr indexer exposes a
-    torznab URL + API key); *Processing* → destination `/data/media/books`
-    for ebooks and `/data/media/audiobooks` for audio. Then add
-    authors/books to monitor — grabs, imports, renames like the *arrs do.
-14. **Kapowarr** (5656) — comics automation: needs a free
-    [ComicVine API key](https://comicvine.gamespot.com/api/) (*Settings
-    → General*); root folder is `/comics-1`, downloads land in
-    `/app/temp_downloads` and import automatically. Add volumes
-    (series) to monitor; Kavita's `/comics` library picks up everything
-    it fetches. Note: Kapowarr sources mainly from direct-download
-    services, so it works without touching the torrent stack.
+    `/audiobooks` and `/podcasts`.
+12. **Kavita** (5000) — create the admin account; add libraries `/books` (type
+    *Book*) and `/comics` (type *Comic*).
+13. **LazyLibrarian** (5299) — set a login under *Config → Interface*. *Config →
+    Downloaders*: qBittorrent (host `qbittorrent`, port 8080, category `books`)
+    or NZBGet. *Providers*: add your Prowlarr indexers (each has a Torznab or
+    Newznab URL; the API key is Prowlarr's). *Processing → Folders*: download
+    directories `/data/torrents/books,/data/usenet/completed/books`, ebook
+    library `/data/media/books`, audiobook library `/data/media/audiobooks`. Then
+    add the authors and books to follow.
+14. **Kapowarr** (5656) — *Settings → General*: set a password and a free
+    [ComicVine API key](https://comicvine.gamespot.com/api/). The root folder is
+    `/comics-1`, which is the folder Kavita shows as `/comics`. It mainly uses
+    direct-download sites and does not need the torrent client.
+15. **RomM** (8095) and **ErsatzTV** (8409) — see § Fun extras. RomM asks you to
+    create the admin on the first visit.
+
+Audiobooks that LazyLibrarian cannot find: search in Prowlarr, send the result to
+qBittorrent with category `audiobooks`, then move it into
+`/data/media/audiobooks`. Audiobookshelf's *Match* tool fixes the metadata.
 
 ## The *arr family — complete inventory
 
-What's running, what's deliberately not, and why:
-
 | *arr | Status here | Reason |
 |------|-------------|--------|
-| Sonarr (TV) | ✅ running | |
-| Radarr (movies) | ✅ running | |
-| Lidarr (music) | ✅ running | |
-| Prowlarr (indexers) | ✅ running | feeds all of the above |
-| Bazarr (subtitles) | ✅ running | companion, not technically an *arr fork |
-| **Overseerr** | ❌ — **Jellyseerr instead** | Overseerr only authenticates against Plex; Jellyseerr is its fork with Jellyfin support — same UI, same features |
-| **Readarr** (books/audiobooks) | ❌ retired upstream (2025) → **LazyLibrarian runs as its substitute** (step 12) | Readarr's repos are archived; LazyLibrarian is the maintained equivalent and covers magazines too. Manual fallback: Prowlarr search → qBittorrent → Audiobookshelf/Kavita |
-| Kapowarr (comics) | ✅ running | the "Radarr for comics" — not an official *arr but fills that slot (step 13) |
-| **Whisparr** (adult) | ⬜ present but commented | uncomment in the compose if wanted (port 6969) |
+| Sonarr (TV) | running | |
+| Radarr (movies) | running | |
+| Lidarr (music) | running | |
+| Prowlarr (indexers) | running | feeds all of the above |
+| Bazarr (subtitles) | running | companion to Sonarr and Radarr |
+| **Overseerr / Jellyseerr** | **Seerr instead** | both projects merged into Seerr; the old Jellyseerr image gets no more fixes |
+| **Readarr** (books) | retired upstream in 2025 → **LazyLibrarian** (step 13) | LazyLibrarian is maintained and covers magazines too |
+| Kapowarr (comics) | running | the "Radarr for comics" (step 14) |
+| **Whisparr** (adult) | optional | see below |
 
-Optional companions, also commented in the compose, worth enabling
-once the stack is settled (both need API keys → `.env`):
+Three optional companions are in the compose file but switched off. Name the ones
+you want in `~/servarr/.env`, then deploy again:
 
-- **Unpackerr** — watches the *arrs and auto-extracts rar'd releases so
-  imports never silently stall on an archive.
-- **Recyclarr** — syncs [TRaSH-guides](https://trash-guides.info)
-  quality profiles/custom formats into Sonarr/Radarr, so release
-  selection follows best practice without hand-tuning.
+```
+COMPOSE_PROFILES=unpackerr,recyclarr,whisparr
+```
+
+- **unpackerr** extracts rar'd torrents, so imports never stall on an archive.
+  Copy the API keys of Sonarr, Radarr and Lidarr into `.env` first.
+- **recyclarr** syncs [TRaSH-guides](https://trash-guides.info) quality profiles
+  into Sonarr and Radarr. Create a config with
+  `docker exec recyclarr recyclarr config create -t hd-bluray-web`, put the URL
+  (`http://radarr:7878` for this one) and API key in the file it names (`/config`
+  is `/opt/servarr/config/recyclarr` in the VM). Run `docker restart recyclarr`,
+  because it reads its config only at start, and try it with
+  `docker exec recyclarr recyclarr sync --preview`. It then syncs once a day.
+- **whisparr** listens on port 6969. The tag `v3` is the current generation;
+  `v2` is a different app with its own database, so choose before you start.
+
+To switch one off again, take its name out and remove the container yourself, for
+example `docker rm -f whisparr`; a deploy leaves it running.
 
 ## Torrent VPN — Proton VPN
 
-`docker-compose.vpn.yml` routes **all** qBittorrent traffic through a
-[gluetun](https://github.com/qdm12/gluetun) container preconfigured for
-**Proton VPN**, with a kill switch (if the tunnel drops, torrent traffic
-stops dead — it never leaks to your ISP).
+With a key in `.env`, **all** qBittorrent traffic goes through a
+[gluetun](https://github.com/passteque/gluetun) container. qBittorrent has no network
+of its own, and gluetun's firewall is the kill switch: when the tunnel is down,
+nothing gets out.
 
 **Setup:**
 
-1. In the [Proton dashboard](https://account.protonvpn.com) → *Downloads
-   → WireGuard configuration*:
-   - tick **"NAT-PMP (Port Forwarding)"** (needed for the forwarded
-     port; requires a paid Proton plan),
-   - choose a **P2P**-capable server,
-   - generate — the **private key is shown only once**; copy it.
-2. Also in your Proton account, **disable "Moderate NAT"** — it's
-   incompatible with port forwarding.
-3. In `.env` set `PROTON_WG_PRIVATE_KEY` (that key) and
-   `PROTON_COUNTRIES` (a country with P2P servers, e.g. Netherlands).
-4. Start with the overlay:
-   ```bash
-   docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
+1. In the [Proton dashboard](https://account.protonvpn.com) → *Downloads →
+   WireGuard configuration* (you need a **paid plan**, the free one blocks
+   torrents): tick **NAT-PMP (Port Forwarding)**, leave **Moderate NAT** off (the two exclude each other), pick a **P2P**
+   server and create it. Copy the `PrivateKey` line's value: it is shown **only
+   once**.
+2. In the VM (`ssh media@10.0.0.20`, then `nano ~/servarr/.env`):
    ```
-5. In qBittorrent → *Options → Web UI*, tick **"Bypass authentication
-   for clients on localhost"** — this lets the port-sync sidecar set the
-   forwarded port without a password.
-6. Point the *arrs' download client at host **`gluetun`** (not
-   `qbittorrent`), port 8080 — qBittorrent shares gluetun's network now.
+   PROTON_WG_PRIVATE_KEY=<the key, no quotes>
+   PROTON_COUNTRIES=Netherlands
+   ```
+   Any country with P2P servers works, by its English name. If you did not tick
+   NAT-PMP, also set `PROTON_PORT_FORWARDING=off`.
+3. From a node: `bash /root/servarr/scripts/deploy-guest.sh servarr`.
 
-**Verify the tunnel** (should show a Proton IP, not yours):
+The bootstrap sees the key and adds `docker-compose.vpn.yml` to `COMPOSE_FILE` in
+`.env`. From then on every plain `docker compose` command in `~/servarr` includes
+the VPN. Editing `.env` alone is not enough: deploy again, or run
+`sudo bash bootstrap.sh && docker compose up -d --remove-orphans` in the VM.
+
+| `.env` | qBittorrent |
+|--------|-------------|
+| no key (default) | does not run |
+| key set | runs behind the VPN |
+| no key, `ALLOW_TORRENTS_WITHOUT_VPN=yes` | runs on **your own IP address**, which every peer sees; port 6881 |
+| key and `ALLOW_TORRENTS_WITHOUT_VPN=yes` | runs behind the VPN; the key wins |
+
+**Verify** (must show a Proton address, not yours):
+
 ```bash
-docker exec gluetun wget -qO- https://ipinfo.io/ip
+docker exec qbittorrent curl -s https://ipinfo.io/ip
+docker inspect qbittorrent -f '{{.HostConfig.NetworkMode}}'   # container:<id>
 ```
 
-**Port forwarding**: Proton assigns an incoming port over NAT-PMP
-(better peer connectivity and ratio). It's stable but **changes if the
-tunnel drops or gluetun restarts**. gluetun writes it to
-`/gluetun/forwarded_port`; the `qbt-port-sync` sidecar polls that file
-and updates qBittorrent's listen port automatically — no manual step
-after the one-time "bypass auth" tick. (`PORT_FORWARD_ONLY=on` also
-makes gluetun only connect to PF-capable servers, so it never silently
-lands on one without a forwardable port.)
+**The key expires after one year.** Then gluetun keeps reconnecting and torrents
+stop. Renew it in the Proton dashboard, or create a new one and repeat steps 2
+and 3. Set a calendar reminder now.
 
-### What a VPN here does — and doesn't — do (honest framing)
+**Port forwarding** gives better connections to peers. Proton hands out a port
+that can change at every reconnect; gluetun passes it to qBittorrent by itself.
+Check: `docker logs gluetun | grep 'port forward'` and qBittorrent's *Options →
+Connection* show the same port.
 
-Proton VPN is **outbound privacy for the torrent client only**: it hides
-that one traffic stream from your ISP and gives it a shared exit IP.
-That's its whole job here. It is *not*:
+**If torrents stall:** `optional dependency "gluetun" failed to start` during a
+deploy, or `unhealthy` in `docker compose ps`, means that there is no working
+tunnel. qBittorrent and its web page still run, but the firewall lets none of its
+traffic out. Look in `docker logs gluetun`; the usual causes are a wrong or
+expired key and a country without P2P servers. After a change in `.env` deploy
+again; otherwise it recovers by itself when the tunnel does.
 
-- **Inbound security** — that's already handled: one exposed port
-  (WireGuard), a default-drop firewall, fail2ban, Wazuh (docs/09, /13).
-- **A reason to route everything through it.** Do **not** put the whole
-  server or other VMs behind Proton — it would break inbound WireGuard,
-  add latency to every service, and give a *worse* security posture
-  (you'd trust a third party with all traffic). Keep it scoped to
-  qBittorrent; use your own WireGuard (docs/09) for secure remote access.
-- **A substitute for the download-at-rest protections** — encryption
-  (LUKS OSDs) and backups still matter.
+If gluetun crashes or restarts, qBittorrent follows within about a minute.
 
-Proton VPN is a commercial service (a paid plan for port forwarding);
-gluetun, the client wrapping it, is MIT/FOSS (docs/12). To switch
-providers later, gluetun supports ~40 — only the `.env` block and the
-`VPN_SERVICE_PROVIDER`/auth lines change.
+### What this VPN does, and does not do
+
+It hides the torrent traffic from your ISP and your address from the peers.
+Nothing else. It does not protect the services you run at home: that is the job of
+the firewall and WireGuard (docs/09, docs/13). Do not route the whole server
+through it; that breaks incoming WireGuard and slows everything down.
+
+gluetun supports many other providers. To switch, change the provider settings in
+`servarr/docker-compose.vpn.yml` according to its
+[wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers).
 
 ## Usenet vs torrents — do you need NZBGet?
 
-The stack ships **both** download clients; use either or both.
-
 | | qBittorrent (torrents) | NZBGet (Usenet) |
 |--|------------------------|-----------------|
-| Cost | free | **paid** — a provider (~€3–10/mo unlimited) + indexer access |
-| Speed | depends on seeders | maxes your line, consistently |
-| Retention | as long as it's seeded | provider-dependent (years) |
-| Privacy | P2P — **use the VPN** (gluetun) | direct SSL pull, **no VPN needed** (not P2P) |
-| Setup | add a public/private tracker | provider + Usenet indexers in Prowlarr |
+| Cost | free, plus the VPN | **paid** — a provider and usually an indexer |
+| Speed | depends on seeders | usually as fast as your line |
+| Availability | as long as someone seeds | as long as the provider keeps it (years) |
+| Privacy | P2P — behind the VPN | encrypted download from your provider, no VPN needed |
+| Setup | VPN key + trackers in Prowlarr | provider in NZBGet + Usenet indexers in Prowlarr |
 
-Torrents are the zero-cost default and work out of the box behind the
-VPN. Usenet costs money but is faster, quieter, and needs no VPN — many
-people run both and let the *arrs prefer Usenet, falling back to
-torrents. **If you don't have a Usenet subscription, just ignore
-NZBGet** — it sits idle, harmless, until you add a provider. Nothing
-else in the stack depends on it.
-
-Because it isn't P2P, NZBGet deliberately stays **out** of the gluetun
-VPN overlay (docs/08 `docker-compose.vpn.yml` only wraps qBittorrent).
+Use either or both; with both, the *arrs prefer Usenet by default. Without a
+Usenet subscription ignore NZBGet: it sits idle and nothing depends on it.
 
 ## Fun extras (ErsatzTV, RomM)
 
-- **ErsatzTV** (`tv.home.lan`) — assemble your movies/shows into
-  scheduled "channels" with an XMLTV guide, then add its channels as a
-  Live TV source in Jellyfin. Mounts the media library read-only.
-  Configure channels in its own UI.
-- **RomM** (`games.home.lan`) — catalogs retro-game ROMs from
-  `/data/media/roms` (organized by platform sub-folder), with box art
-  and metadata scraping. Play in-browser, or pair with the GTX 960
-  desktop VM (docs/15) for emulators. Legal note: supply your own ROMs.
+- **ErsatzTV** (`tv.home.lan`) turns your movies and shows into scheduled
+  channels with a programme guide. Add them to Jellyfin as a Live TV source. It
+  reads the media library and cannot change it.
+- **RomM** (`games.home.lan`) catalogs ROMs. Put them in
+  `/mnt/data/media/roms/<platform>/`, for example `roms/snes/game.sfc`, with the
+  [platform names RomM knows](https://docs.romm.app/latest/), then run *Scan*.
+  Some box-art sources need an API key: add those variables to the `romm`
+  service in `docker-compose.override.yml`. Supply your own ROMs. For heavier
+  emulators see docs/15.
+
+## Extras (Vaultwarden, Syncthing)
+
+Set `ENABLE_EXTRAS=yes` in `~/servarr/.env` and deploy again.
+
+- **Vaultwarden** (`https://vault.home.lan`) is a Bitwarden-compatible password
+  manager. It needs https, so install Caddy's certificate on each device first
+  (docs/09). Create your accounts, then set `VAULTWARDEN_SIGNUPS=false` and
+  deploy again. Its data is in the VM backup, but do not keep the recovery
+  keys of this cluster only in an app that runs on this cluster.
+- **Syncthing** (`http://sync.home.lan`) syncs folders between devices. Set a
+  login first, then add folders under `/data/sync`. ⚠ That is on the media disk,
+  which is **not backed up**. Use Nextcloud (docs/10) for files you cannot lose.
 
 ## Sharing the library (SMB)
 
-`sudo bash setup-samba.sh` (in this same directory, inside the VM)
-exports `/mnt/data/media` as an authenticated read-write SMB share —
-used by Nextcloud's `Media` folder (docs/10) and mountable from any
-laptop/TV on the LAN (`smb://10.0.0.20/media`, user `media`). The share
-forces ownership to the `media` user so *arr hardlinks keep working no
-matter who edits.
+Once, in the VM:
 
-Containers reach each other by service name (`sonarr`, `radarr`,
-`qbittorrent`…) on the compose network — never use `localhost` inside
-these settings.
+```bash
+cd ~/servarr && sudo bash setup-samba.sh
+```
+
+It asks you to choose a password and shares `/mnt/data/media` read-write as
+`smb://10.0.0.20/media`, user `media`. Nextcloud's `Media` folder uses it
+(docs/10), and any laptop or TV on the LAN can too. New files belong to the user
+the *arrs run as, so both sides can move and delete them.
+
+Running it again is safe and keeps the password. Change the password with
+`sudo smbpasswd media`. The script owns `/etc/samba/smb.conf`.
+
+A movie that is still seeding is the same file as its torrent. Deleting or
+renaming it here is fine; editing it in place also changes what you seed.
 
 ## Transcoding note
 
-Ryzen desktop CPUs (non-G, pre-7000) have no iGPU, so Jellyfin
-transcodes in software — an 8-core Ryzen 7 handles a couple of 1080p
-transcodes fine. Prefer **direct play** (clients that speak the codec
-natively) and this rarely matters. If it does: a cheap Intel Arc/UHD or
-GTX card passed through to the VM is the standard fix — but PCI
-passthrough pins the VM to that node (no live migration/HA), so decide
-deliberately.
+The VM has no GPU, so Jellyfin transcodes on the CPU. Prefer **direct play**
+(clients that support the format) and it rarely matters. If it does, pass a cheap
+Intel or NVIDIA card through to the VM, but that ties the VM to one node: no live
+migration and no HA.
+
+## Updates
+
+In the VM:
+
+```bash
+cd ~/servarr
+docker compose pull && docker compose up -d
+docker image prune -af
+docker inspect qbittorrent -f '{{.HostConfig.NetworkMode}}'
+```
+
+With the VPN the last command must print `container:…`. The prune deletes the old
+images; without it the 64 GB root disk fills up in a few months.
+
+This updates the apps with a moving tag (`:latest`, `:1`, `:9`, `:8-alpine`).
+These are **pinned**, because their upgrade converts the database and cannot be
+undone, or because a change can break the VPN:
+
+| Image | Releases |
+|-------|----------|
+| gluetun | [passteque/gluetun](https://github.com/passteque/gluetun/releases) |
+| Jellyfin (tag `version-…`) | [linuxserver/jellyfin tags](https://hub.docker.com/r/linuxserver/jellyfin/tags) |
+| Seerr | [seerr-team/seerr](https://github.com/seerr-team/seerr/releases) |
+| Audiobookshelf | [advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf/releases) |
+| Kavita | [Kareadita/Kavita](https://github.com/Kareadita/Kavita/releases) |
+| ErsatzTV | [ErsatzTV/legacy](https://github.com/ErsatzTV/legacy/releases) (upstream's name for it) |
+| RomM | [rommapp/romm](https://github.com/rommapp/romm/releases) |
+| MariaDB (RomM's database) | leave at 11.8 (long-term support) until RomM asks for more |
+| Vaultwarden | [dani-garcia/vaultwarden](https://github.com/dani-garcia/vaultwarden/releases) |
+
+To raise one: read its release notes, back up VM 200, change the tag in
+`servarr/docker-compose*.yml` in the repo, copy the repo to the nodes and run
+`deploy-guest.sh servarr`. Look at Vaultwarden and gluetun every few months: one
+holds your passwords, the other carries the list of VPN servers.
 
 ## Day-2 operations
 
-- **Update everything**:
-  `docker compose pull && docker compose up -d`
-- **VM backups**: *Datacenter → Backup* → weekly vzdump of VMID 200
-  (media disk auto-excluded). The *arrs also keep their own config
-  backups under `/config/Backups`.
-- **Watch disk usage**: `df -h /mnt/data` inside the VM, `ceph df` on
-  the cluster. The 5 TB disk is thin-provisioned — Ceph only stores
-  written blocks, but *deleted* space returns to Ceph only because
-  `discard=on` is set and XFS/fstrim pass trims through (the VM runs
-  `fstrim.timer` by default on Debian).
-- **Grow the media disk later**: `qm disk resize 200 scsi1 +1000G` on a
-  node, then inside the VM `sudo xfs_growfs /mnt/data`. Online, no
-  downtime — just keep an eye on `ceph df` headroom.
-- **HA**: if you didn't create with `--ha`:
-  `ha-manager add vm:200 --state started`. Node dies → stack is back in
-  ~2–3 minutes on a survivor.
+- **Backups**: the backup job (docs/09) covers VM 200 without the media disk.
+  Sonarr, Radarr, Lidarr and Prowlarr also keep their own under
+  `/opt/servarr/config/<app>/Backups`.
+- **Disk usage**: `df -h / /mnt/data` in the VM, `ceph df` on a node. The media
+  disk is thin: deleted files give their space back to Ceph at the weekly
+  `fstrim`.
+- **Grow the media disk**: check first that it fits, `bash
+  scripts/validate-repo.sh` does the sum after you raise `SERVARR_DATA_GB` in
+  `cluster.env`. Then `qm disk resize 200 scsi1 +500G` on the node that runs the
+  VM, and `sudo xfs_growfs /mnt/data` in the VM. No downtime.
+- **HA**: `scripts/20-enable-ha.sh` enrolls this VM with the others (docs/06). If
+  its node dies, it starts again on another one within a few minutes.

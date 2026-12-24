@@ -1,85 +1,94 @@
-# 15 — Dynamic VMs & Graphical Remote Control
+# 15 — Virtual Machines on Demand and Remote Desktops
 
-Three layers, from "already there" to "polished portal". Combined with
-WireGuard (docs/09), all of it works identically from anywhere on earth.
+Three ways to reach a graphical machine, from "already there" to "in any
+browser". All of them also work from outside through WireGuard (docs/09).
 
-## Layer 1: Proxmox itself (already deployed — don't overlook it)
+## 1. Proxmox itself
 
-The Proxmox web UI **is** a dynamic VM platform with graphical access:
+The Proxmox web UI, `https://10.0.0.11:8006`, already does this:
 
-- **Create/destroy VMs on demand**: web UI → *Create VM*, or clone in
-  seconds once you keep a template (right-click VM → *Convert to
-  template*, then *Clone*). API/CLI for scripting (`qm`, or the
-  [REST API](https://pve.proxmox.com/pve-docs/api-viewer/) —
-  Terraform/Ansible providers exist).
-- **Graphical console in the browser**: every VM's *Console* button is
-  [noVNC](https://novnc.com) (MPL-2.0) — full graphical access
-  including BIOS, installers, and desktops, no client software, works
-  through `http://proxmox.home.lan` and over WireGuard.
-- **SPICE** for a richer console (clipboard, audio, auto-resize): set
-  the VM's *Display* to SPICE and open it with
-  [virt-viewer](https://virt-manager.org) (GPL-2.0) from any OS.
+- **Create VMs**: *Create VM*, or clone one: turn a finished VM into a template
+  (right-click → *Convert to template*), then *Clone*. For scripts there are `qm`
+  and the [REST API](https://pve.proxmox.com/pve-docs/api-viewer/).
+- **Console in the browser**: the *Console* button of a VM shows its screen,
+  including the BIOS and installers, through [noVNC](https://novnc.com).
+- **SPICE** for clipboard and audio: set the VM's *Display* to SPICE and open it
+  with [virt-viewer](https://virt-manager.org).
 
-If the need is "occasionally poke a VM graphically", stop here — it's
-already solved.
+Use the address with `https`. `http://proxmox.home.lan` only redirects there,
+because the login does not work over plain http.
 
-## Layer 2: desktop VM factory (`scripts/30-create-desktop-vm.sh`)
-
-One command stamps out a ready-to-use Linux desktop:
+## 2. Desktop VMs in one command
 
 ```bash
-bash scripts/30-create-desktop-vm.sh testbox            # 2c/4GB/40G defaults
-bash scripts/30-create-desktop-vm.sh workbench 8192 4 60
+bash /root/servarr/scripts/30-create-desktop-vm.sh testbox            # 2 cores, 4 GB, 40 GB disk
+bash /root/servarr/scripts/30-create-desktop-vm.sh workbench 8192 4 60
 ```
 
-Each run: auto-picks the next free VMID, clones the Debian 13 cloud
-image onto Ceph, and cloud-init installs **XFCE + xrdp** on first boot
-(~10 minutes; watch via the noVNC console). The script prints the
-generated login and the one-liner to fetch its DHCP address. Connect
-with any RDP client — Remmina (Linux), the built-in Windows client,
-Microsoft Remote Desktop (macOS/iOS/Android) — at `<ip>:3389`.
+The VM is created on the node where you run this. It gets the next free ID from
+300 up (lower ones are reserved for the guests in `cluster.env`) and an address
+from DHCP. On the first boot it installs Debian 13 with **XFCE and xrdp**, which
+takes about 10 minutes. The script prints:
 
-Disposable by design: `qm stop <id> && qm destroy <id> --purge`. Tagged
-`desktop` in the UI so they're easy to spot. Not HA-enrolled — these
-are pets/labs, not services (add `ha-manager add vm:<id>` if one grows
-up). Windows desktops work the same way once you make one VM from a
-Windows ISO and template it (RDP is built into Windows Pro).
+- the login: user `desk` and a random password
+- the command that shows the VM's IP address
+- how to clean up and how to delete the VM
 
-## Layer 3: Guacamole — the browser desktop portal
+Connect with any RDP client to `<ip>:3389`: Remmina on Linux, the built-in client
+on Windows, Microsoft's *Windows App* on macOS, iOS and Android.
 
-[Apache Guacamole](https://guacamole.apache.org) (Apache-2.0) runs on
-cloud-data and turns any browser into an RDP/VNC/SSH client — no
-software on the connecting device at all. `http://desktop.home.lan`
-from a tablet in a hotel (over WireGuard) → full desktop, with
-clipboard sync, file transfer, and per-user connection lists.
-
-Setup (once, after cloud-data's compose is up):
+**Clean up after the first login.** The setup file on the node contains the
+password (readable by root only), and the VM needs that file at every start. So
+until you remove it, the VM cannot start on another node. With 300 as the example,
+on its node:
 
 ```bash
-# on cloud-data:
-sudo bash init-guacamole.sh     # loads the DB schema
+qm shutdown 300
+qm set 300 --delete cicustom,ide2
+rm /var/lib/vz/snippets/desktop-300.yaml
+qm start 300
 ```
 
-Then at `http://desktop.home.lan`:
+After that the VM can be migrated, and `ha-manager add vm:300` puts it under HA if
+you come to depend on it. `scripts/20-enable-ha.sh` leaves desktops alone. Memory
+for them comes out of the reserve for a node failure: check with
+`bash scripts/validate-repo.sh` how much there is.
 
-1. Login `guacadmin` / `guacadmin` → **change it immediately**
-   (*Settings → Preferences*), ideally create your own admin user and
-   delete guacadmin.
-2. *Settings → Connections → New connection*: protocol **RDP**,
-   hostname = the desktop VM's IP, port 3389, the username/password the
-   factory printed, and enable "Ignore server certificate".
-3. Optional niceties per connection: *display → resize method:
-   display-update*, *device redirection → enable drive* (file
-   transfer via browser).
+Delete one with
+`qm stop 300 && qm destroy 300 --purge && rm -f /var/lib/vz/snippets/desktop-300.yaml`.
 
-Guacamole can also front **SSH** sessions (terminal in browser) and
-**VNC**. One portal, every machine.
+For Windows, install one VM from the ISO, turn it into a template and clone it.
+RDP is included in the Pro edition.
 
-## How the pieces compose
+## 3. Guacamole — desktops in a browser
 
-| Want | Use |
+[Apache Guacamole](https://guacamole.apache.org) (Apache-2.0) runs on cloud-data
+and turns a browser into an RDP, VNC and SSH client. Nothing needs to be installed
+on the device you sit at. It is deployed together with cloud-data (docs/10).
+
+At `http://desktop.home.lan`:
+
+1. Log in as `guacadmin` / `guacadmin` and **change that password immediately**
+   (*Settings → Preferences*). Better: create your own admin user and delete
+   `guacadmin`.
+2. *Settings → Connections → New Connection*: protocol **RDP**, hostname = the
+   VM's IP, port 3389, the login that the script printed, and tick *Ignore server
+   certificate*.
+3. Optional: *Display → Resize method: Display Update* follows the size of your
+   browser window. *Device Redirection → Enable drive* allows file transfer; it
+   also needs a drive path.
+
+The IP address can change, because desktops use DHCP. Reserve it in the router if
+you keep the VM.
+
+To copy text, press Ctrl+Alt+Shift: the menu that opens has a clipboard field.
+Browsers do not let pages on plain http use the clipboard directly.
+
+## Which one
+
+| You want | Use |
 |------|-----|
-| Poke at any VM, incl. during OS install | Proxmox noVNC console |
-| A disposable Linux desktop in 10 min | factory script → RDP |
-| Desktops from a browser/tablet, anywhere | Guacamole (+ WireGuard) |
-| Scripted fleet of VMs | `qm`/API — the factory script is the template to copy |
+| The screen of any VM, also during installation | Proxmox console |
+| A throw-away Linux desktop | the script, then RDP |
+| Desktops from a tablet or someone else's computer | Guacamole over WireGuard |
+| Many VMs from a script | `qm`, with script 30 as an example |

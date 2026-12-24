@@ -1,0 +1,53 @@
+# Template of /etc/aiops/aiops.conf. scripts/18-create-aiops-lxc.sh fills in the
+# placeholders and overwrites the installed file, so edit it here, not there.
+# No secrets in here: they live in the *_file paths.
+
+[aiops]
+state_dir = /var/lib/aiops
+# Push URL of an Uptime Kuma "Push" monitor: it warns when this agent goes silent.
+heartbeat_url = @AIOPS_HEARTBEAT_URL@
+
+[proxmox]
+hosts = @NODE_IPS@
+# Copy of /etc/pve/pve-root-ca.pem, so the API certificate is really verified.
+ca_file = /etc/aiops/pve-root-ca.pem
+token_file = /etc/aiops/collector.token
+
+[model]
+# llama-server on the AI VM, with this agent's own API key.
+url = http://@AI_IP@:8080/v1
+name = local-main
+key_file = /etc/aiops/model.key
+# Keep off: a thinking model can spend all of max_tokens before answering.
+thinking = no
+max_tokens = 1500
+# Seconds. The first request after a model swap also loads the model.
+timeout = 900
+
+[ntfy]
+url = http://@NTFY_IP@
+topic = cluster
+token_file = /etc/aiops/ntfy.token
+
+[backup]
+# Storage that holds the vzdump backups. Empty = skip the backup-age check.
+storage = @BACKUP_STORAGE@
+
+[rules]
+backup_max_age_hours = 192
+storage_warn_percent = 70
+# Guests that may be stopped and need no backup (desktops, experiments).
+ignore_guests = @AIOPS_IGNORE_GUESTS@
+
+[services]
+# name = <guest id> <url>. Any answer below HTTP 500 counts as alive.
+@SERVICES@
+
+[actions]
+# Phase 2, off until this file exists: 18-create-aiops-lxc.sh --enable-actions
+token_file = /etc/aiops/executor.token
+# The ONLY guests a person can start, restart or back up through aiops.
+# Leave out anything stateful: databases, NFS, Ceph clients under load.
+allowed_guests = @ALLOWED_GUESTS@
+max_per_day = 3
+log_file = /var/log/aiops-actions.jsonl

@@ -1,95 +1,69 @@
 #!/usr/bin/env bash
-# Create the AI VM (Ollama + Open WebUI + Whisper/Piper — docs/16).
-# CPU inference by default → a normal VM, creatable on ANY node,
-# migratable, HA-enrollable.
+# Create the AI VM (docs/16), or bring the existing one in line with
+# AI_PROFILE in cluster.env: size, and GPU attached or not. Run on every node:
+# it only acts on AI_NODE. Safe to re-run.
 #
-#   bash 16-create-ai-vm.sh                # CPU (default, recommended)
-#   bash 16-create-ai-vm.sh --gpu 01:00    # optional: GTX 960 passthrough —
-#                                          # ⚠ must run ON the GPU node, after
-#                                          # 26-prepare-gpu-passthrough.sh;
-#                                          # pins the VM, drops HA (docs/16)
+#   bash 16-create-ai-vm.sh
+#   bash deploy-guest.sh ai
+#
+# For a GPU profile, run 26-prepare-gpu-passthrough.sh on that node first.
 
 source "$(dirname "$0")/lib.sh"
 require_root
 require_pve
+[[ $# -eq 0 ]] || die "this script takes no arguments: set AI_PROFILE in cluster.env"
+
+if [[ -n "$(guest_conf "$AI_LXC_ID")" ]]; then
+    die "the AI LXC (${AI_LXC_ID}) exists and uses the same IP. Remove it first, or keep using it"
+fi
+where="$(guest_node "$AI_VMID")"
+if [[ -n "$where" && "$where" != "$AI_NODE" ]]; then
+    die "the AI VM is on ${where}, but AI_PROFILE=${AI_PROFILE} needs it on ${AI_NODE}. On ${where}:
+       ha-manager remove vm:${AI_VMID}      (only if HA manages it)
+       qm set ${AI_VMID} --delete hostpci0  (only if a card is attached; shut the VM down first)
+       qm migrate ${AI_VMID} ${AI_NODE} --online
+       then run this script on ${AI_NODE}"
+fi
 
 GPU=""
-if [[ "${1:-}" == "--gpu" ]]; then
-    GPU="${2:-}"
-    [[ "$GPU" =~ ^[0-9a-f]{2}:[0-9a-f]{2}$ ]] || die "usage: $0 [--gpu <pci-addr like 01:00>]"
-    if [[ -n "${GPU_NODE:-}" && "$(hostname)" != "$GPU_NODE" ]]; then
-        die "GPU passthrough must run on ${GPU_NODE} (GPU_NODE in cluster.env) — this is $(hostname)"
-    fi
-    lspci -s "$GPU" >/dev/null 2>&1 || die "no device at ${GPU} on this node"
-    DRIVER="$(lspci -nnks "$GPU" | sed -n 's/.*Kernel driver in use: //p' | head -1)"
-    [[ "$DRIVER" == "vfio-pci" ]] || die "GPU at ${GPU} is bound to '${DRIVER:-nothing}', not vfio-pci — run 26-prepare-gpu-passthrough.sh + reboot first"
+if [[ "$(hostname)" == "$AI_NODE" && "$AI_PROFILE" != cpu ]]; then
+    GPU="$(find_gpu)"
+    for fn in $(lspci -ns "$GPU" | awk '{print $1}'); do
+        lspci -nnks "$fn" | grep -q 'Kernel driver in use: vfio-pci' \
+            || die "${fn} is not reserved for VMs: run 26-prepare-gpu-passthrough.sh here and reboot this node"
+    done
 fi
 
-IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
-IMG="/var/lib/vz/template/$(basename "$IMG_URL")"
-
-[[ -f /etc/pve/ceph.conf ]] || die "Ceph not set up yet"
-if qm status "${AI_VMID}" >/dev/null 2>&1; then
-    log "VM ${AI_VMID} (${AI_NAME}) already exists — nothing to do (idempotent skip)"
+if [[ -z "$where" ]]; then
+    EXTRA=(--machine q35 --bios ovmf --efidisk0 "${VM_POOL}:1,efitype=4m,pre-enrolled-keys=0" --balloon 0)
+    if [[ -n "$GPU" ]]; then EXTRA+=(--hostpci0 "0000:${GPU},pcie=1"); fi
+    # host CPU type: inference needs AVX2, and a 24 GB card needs the host's
+    # address width. Ubuntu: it packages the 580 driver, Debian 13 does not.
+    VM_CPU_TYPE=host create_vm "$AI_VMID" "$AI_NAME" "$AI_IP" "$AI_CORES" "$AI_MEMORY_MB" \
+        "$AI_ROOT_GB" "$CLOUD_USER" "$UBUNTU_IMG" "${MEDIA_POOL}:${AI_DATA_GB},backup=0" "${EXTRA[@]}"
+    log "Next, from any node: bash deploy-guest.sh ai"
     exit 0
 fi
+should_create "$AI_VMID" "$AI_NAME" || true      # stops here if it is half-created
+[[ "$(hostname)" == "$AI_NODE" ]] || exit 0
 
-KEYFILE=""
-for k in /root/.ssh/id_ed25519.pub /root/.ssh/id_rsa.pub; do
-    [[ -f "$k" ]] && { KEYFILE="$k"; break; }
-done
-[[ -n "$KEYFILE" ]] || { ssh-keygen -t ed25519 -N '' -f /root/.ssh/id_ed25519; KEYFILE=/root/.ssh/id_ed25519.pub; }
-
-if [[ ! -f "$IMG" ]]; then
-    log "Downloading Debian 13 cloud image"
-    wget -q --show-progress -O "${IMG}.part" "$IMG_URL"
-    mv "${IMG}.part" "$IMG"
+# ── converge an existing VM ──────────────────────────────────────────────
+conf="$(qm config "$AI_VMID")"
+has() { grep -qx -- "$1" <<<"$conf"; }
+want_gpu=""; if [[ -n "$GPU" ]]; then want_gpu="hostpci0: 0000:${GPU},pcie=1"; fi
+have_gpu="$(grep '^hostpci0:' <<<"$conf" || true)"
+if has "memory: ${AI_MEMORY_MB}" && has "cores: ${AI_CORES}" && [[ "$have_gpu" == "$want_gpu" ]]; then
+    log "The AI VM already matches AI_PROFILE=${AI_PROFILE}"
+    exit 0
 fi
-
-log "Creating VM ${AI_VMID} (${AI_NAME}): ${AI_CORES} cores, $((AI_MEMORY_MB / 1024)) GB RAM${GPU:+, GPU ${GPU}}"
-qm create "${AI_VMID}" \
-    --name "${AI_NAME}" \
-    --memory "${AI_MEMORY_MB}" \
-    --balloon 0 \
-    --cores "${AI_CORES}" \
-    --cpu host \
-    --net0 "virtio,bridge=vmbr0" \
-    --machine q35 \
-    --bios ovmf \
-    --efidisk0 "${VM_POOL}:1,efitype=4m,pre-enrolled-keys=0" \
-    --scsihw virtio-scsi-single \
-    --agent enabled=1,fstrim_cloned_disks=1 \
-    --ostype l26 \
-    --serial0 socket --vga serial0
-
-qm set "${AI_VMID}" --scsi0 "${VM_POOL}:0,import-from=${IMG},discard=on,iothread=1"
-qm disk resize "${AI_VMID}" scsi0 "${AI_ROOT_GB}G"
-
-log "Adding ${AI_DATA_GB}G model disk (thin, excluded from backups — models re-download)"
-qm set "${AI_VMID}" --scsi1 "${VM_POOL}:${AI_DATA_GB},discard=on,iothread=1,backup=0"
-
-if [[ -n "$GPU" ]]; then
-    log "Attaching GPU ${GPU} — VM is now PINNED to $(hostname); do not HA-enroll it"
-    qm set "${AI_VMID}" --hostpci0 "0000:${GPU},pcie=1"
+confirm "Restart the AI VM to apply AI_PROFILE=${AI_PROFILE} (${AI_CORES} cores, ${AI_MEMORY_MB} MB${GPU:+, GPU ${GPU}})?" \
+    || die "nothing changed"
+if [[ -n "$GPU" ]] && ha-manager config 2>/dev/null | grep -q "^vm:${AI_VMID}\$"; then
+    ha-manager remove "vm:${AI_VMID}"            # a VM with a card cannot move
 fi
-
-qm set "${AI_VMID}" \
-    --ide2 "${VM_POOL}:cloudinit" \
-    --boot order=scsi0 \
-    --ciuser "${CLOUD_USER}" \
-    --sshkeys "${KEYFILE}" \
-    --ipconfig0 "ip=${AI_IP}/24,gw=${LAN_GATEWAY}" \
-    --nameserver "${LAN_DNS}" \
-    --ciupgrade 1
-
-qm start "${AI_VMID}"
-
-echo
-log "VM created. Give cloud-init a minute, then:"
-echo "  scp -r ai ${CLOUD_USER}@${AI_IP}:~"
-echo "  ssh ${CLOUD_USER}@${AI_IP}"
-echo "  cd ai && sudo bash bootstrap.sh"
-[[ -n "$GPU" ]] && echo "  (GPU path: bootstrap will install the driver and ask for one VM reboot)"
-echo
-echo "HA: 20-enable-ha.sh auto-enrolls this VM only when it has no GPU attached."
-echo "Full walkthrough: docs/16-ai-assistant.md"
+qm shutdown "$AI_VMID" --timeout 180 --forceStop 1
+qm set "$AI_VMID" --memory "$AI_MEMORY_MB" --cores "$AI_CORES"
+if [[ -n "$GPU" ]]; then qm set "$AI_VMID" --hostpci0 "0000:${GPU},pcie=1"
+elif [[ -n "$have_gpu" ]]; then qm set "$AI_VMID" --delete hostpci0; fi
+qm start "$AI_VMID"
+log "Done. Now run: bash deploy-guest.sh ai   (driver, model and presets for this profile)"

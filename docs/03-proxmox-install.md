@@ -134,13 +134,9 @@ timedatectl           # correct zone
 
 ## Post-install (per node)
 
-```bash
-scp -r scripts root@10.0.0.11:/root/
-ssh root@10.0.0.11
-cd /root/scripts && bash 01-post-install.sh
-```
+Copy the repo to every node and run the script there: RUNBOOK Phase 3.
 
-Idempotent; does: no-subscription repos (deb822 or legacy format,
+It can be run again safely. It does: no-subscription repos (deb822 or legacy format,
 auto-detected) → full `dist-upgrade` → `/etc/hosts` with all three
 nodes → chrony check → optional subscription-nag removal. Then
 continue with the mesh (`RUNBOOK.md` Phase 4 / `docs/02`).

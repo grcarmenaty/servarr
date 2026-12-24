@@ -1,8 +1,9 @@
 # 05 — Ceph Setup
 
-Proxmox ships first-class Ceph tooling (`pveceph`), so you never touch
-`cephadm`. Target release: whatever your PVE version defaults to
-(Squid 19.x on PVE 9) — keep all nodes on the same release.
+Proxmox ships its own Ceph tooling (`pveceph`), so you never touch
+`cephadm`. `pveceph` installs the Ceph release that your Proxmox version
+defaults to, and on later nodes the release the cluster already runs. Keep
+all nodes on the same release.
 
 Ceph roles in this cluster:
 
@@ -13,159 +14,217 @@ Ceph roles in this cluster:
 | OSD | 1 per data disk | every node | actually stores data |
 | MDS | 3 (1 active) | one per node | only needed for CephFS |
 
+Before you start: the mesh works between all three nodes (docs/02), ideally
+the version that survives a dead cable.
+
+All commands below run from `/root/servarr/scripts` on the node named.
+
 ## 1. Install Ceph packages (every node)
 
 ```bash
-pveceph install --repository no-subscription
+bash 03-setup-ceph.sh install
 ```
 
-Or run `scripts/03-setup-ceph.sh install` on each node.
-GUI equivalent: *node → Ceph → Install Ceph → No-Subscription*.
+This is `pveceph install --repository no-subscription`, with its question
+answered. If you run that command yourself, note that it asks
+`continue (y/N)?` and Enter means **no**.
+GUI: *node → Ceph → Install Ceph → No-Subscription*.
+
+A working `ceph` command does not mean Ceph is installed: every Proxmox node
+has the client. The script checks for the daemons.
 
 ## 2. Initialize (node1 only)
 
 ```bash
-pveceph init --network 10.10.10.0/24
+bash 03-setup-ceph.sh init       # pveceph init --network 10.10.10.0/24
 ```
 
-`--network` is the Ceph **public network** — the subnet OSDs and clients
-talk on: the 10 GbE mesh. Both client I/O and replication ride it; with
-only 3 nodes there's nothing to gain from splitting off a separate
-`--cluster-network`, and the mesh has the bandwidth for both.
+`--network` is the Ceph **public network**: the 10 GbE mesh. Client I/O and
+replication both use it. With 3 nodes there is nothing to gain from a
+separate `--cluster-network`.
 
-## 3. Monitors and managers (one per node)
+## 3. Monitors and managers (one node at a time)
 
 ```bash
-# on node1, then node2, then node3:
-pveceph mon create
-pveceph mgr create
+bash 03-setup-ceph.sh mon        # on node1, then node2, then node3
 ```
 
-Verify: `ceph -s` shows `mon: 3 daemons`, `mgr: ... standbys: 2`, and
-`HEALTH_OK` (or `HEALTH_WARN: no osds` — fine for now).
+Verify: `ceph -s` shows `mon: 3 daemons`, a manager with 2 standbys, and
+`HEALTH_OK` or a warning about missing OSDs, which is fine for now.
 
 ## 4. OSDs — one per data disk (every node)
 
-The disk must be empty and unpartitioned. **Triple-check the device
-name** (`lsblk`) — the wipe is irreversible:
+**The disk is wiped.** Check the name with
+`lsblk -o NAME,SIZE,MODEL,SERIAL`; names like `sdb` can change after a reboot
+or a disk swap.
 
 ```bash
-# wipe leftover partitions/filesystems (e.g. old Windows install)
+bash 04-create-osds.sh /dev/sdb      # once per data disk
+```
+
+The script shows the disk and asks first. It refuses the OS disk, mounted
+disks, and disks that already are an OSD. By hand it would be:
+
+```bash
 ceph-volume lvm zap /dev/sdb --destroy
-
-# create the OSD
-pveceph osd create /dev/sdb
+pveceph osd create /dev/sdb --encrypted 1
 ```
 
-Repeat per disk, per node — or use `scripts/04-create-osds.sh /dev/sdb`.
+**Always give `--encrypted 1`**, also when you add or replace a disk years
+from now. Without it Proxmox creates an unencrypted OSD and says nothing.
+`99-health-check.sh` reports unencrypted OSDs of the node it runs on.
 
-Options worth knowing:
+Options:
 
-- Mixed disks: put an HDD's metadata/WAL on a spare SSD partition with
-  `--db_dev` for a large speedup:
-  `pveceph osd create /dev/sdb --db_dev /dev/sda4`
-- Ceph auto-detects HDD vs SSD and records it as the OSD's *device
-  class* — useful below.
+- Put an HDD's metadata on a spare SSD partition, which makes it much faster:
+  `bash 04-create-osds.sh /dev/sdb /dev/sda4`. The partition must be at least
+  10% of the HDD's size (300 GB for a 3 TB disk), or Proxmox refuses. If that SSD
+  dies, every OSD that uses it is lost with it.
+- Ceph detects HDD or SSD and records it as the OSD's *device class*
+  (used in §5).
 
-Verify: `ceph osd tree` shows all OSDs `up` and `in`, spread across the
-three hosts.
+Verify: `ceph osd tree` shows all OSDs `up`, spread across the three hosts.
 
-### Encryption at rest (on by default here)
+### Encryption at rest
 
-`cluster.env` sets `OSD_ENCRYPT="yes"`, so `04-create-osds.sh` passes
-`--encrypted 1`: every OSD is a LUKS/dm-crypt volume. **Everything**
-stored in Ceph — VM disks, CephFS, all of it — is encrypted on the
-physical platters.
+`OSD_ENCRYPT="yes"` in `cluster.env` makes every OSD a LUKS volume. All data
+in Ceph — VM disks, CephFS — is encrypted on the data disks. Each OSD's key
+is stored in the **Ceph monitor database** and fetched when the OSD starts,
+so reboots need no passphrase.
 
-How the keys work (the "encrypted but decryptable" part):
+| Someone gets hold of | Can they read your data? |
+|---|---|
+| one or more **data disks** | no |
+| an **OS disk** | not the data itself, but it holds the keys of **all** OSDs, root's SSH keys and the Ceph admin key |
+| **one whole node** | **yes, everything**: its OS disk has the keys and its data disks are a complete copy |
 
-- Each OSD's LUKS key is stored in the **Ceph monitor database** and
-  fetched automatically when the OSD starts. Day to day you notice
-  nothing — no passphrases, reboots just work.
-- A pulled, failed, or discarded disk is unreadable garbage. RMA and
-  dumpster disposal become a non-event.
-- The threat model is disk theft/disposal, **not** whole-cluster theft:
-  whoever boots your intact cluster has the data. Full paranoia would
-  need encrypted OS disks + manual unlock at boot — not worth it here.
-- **Key escrow, do this once** after all OSDs exist:
-  `ceph config-key dump | grep dm-crypt` and store the output somewhere
-  safe *off the cluster* (password manager). If all three OS disks died
-  simultaneously while data disks survived, that dump is what makes the
-  data recoverable.
-- Cost: one AES pass per write — negligible on Ryzen (AES-NI), the HDDs
-  are the bottleneck long before the crypto is.
+**The OS disk is not encrypted.** Never send one in for warranty or throw it
+away unless it has been wiped or destroyed. If one is lost, treat the
+cluster's keys as known: change root's password and SSH keys, and recreate the
+OSDs one at a time (docs/07, replacing a disk), which gives each a new key.
+To protect a node against theft you would need an encrypted OS disk that someone
+unlocks at each boot; this guide does not set that up.
 
-Encryption in transit: LAN traffic is trusted; anything remote comes in
-through WireGuard (docs/09), which is encrypted end-to-end. Backups
-leaving the cluster should be encrypted too — PBS client-side
-encryption or a LUKS-formatted USB target (docs/09).
-
-### Low-RAM nodes (≤ 8–16 GB)
+**Save the keys outside the cluster — after the first build and again after
+every new or replaced OSD.** Each OSD has its own new key:
 
 ```bash
-ceph config set osd osd_memory_target 2147483648   # 2 GiB per OSD
+ceph config-key dump | grep dm-crypt
 ```
 
-## 5. Pools
+Put the output in a password manager that does not run on this cluster. If all
+three OS disks are lost, these keys are the only way to read the data disks.
 
-Create one RBD pool for VM disks (on any node):
+The cost is one AES pass per write, which any CPU with AES instructions does
+faster than these disks write.
+
+In transit: mesh and LAN traffic is not encrypted by Ceph; access from outside
+comes through WireGuard (docs/09). Encrypt backups that leave the house too.
+
+### OSD memory
+
+`OSD_MEMORY_TARGET` in `cluster.env` is 3 GiB per OSD instead of Ceph's
+default 4 GiB; `04-create-osds.sh` applies it. With 5 OSDs per node that
+leaves 5 GiB more for guests (docs/06). On nodes with 16 GB or less, use
+2 GiB (`2147483648`). To change it later:
 
 ```bash
-pveceph pool create vm-pool --add_storages
+ceph config set osd osd_memory_target 3221225472
 ```
 
-- `--add_storages` registers it as Proxmox storage (`vm-pool`) on all
-  nodes, ready for VM disks — nothing else needed.
-- Defaults are `size=3, min_size=2`: 3 copies, cluster keeps serving I/O
-  with 2. **Do not lower these.** `size=2` risks data loss on the first
-  bad disk; `min_size=1` nearly guarantees eventual corruption.
-- The `pg_autoscaler` is on by default and sizes placement groups for
-  you. Leave it alone.
+It is a target, not a hard limit: during recovery an OSD can use more.
 
-If you have both SSD and HDD OSDs, split them into two pools with CRUSH
-device-class rules — fast pool for VM disks, bulk pool for media:
+## 5. Pools and CephFS (once, any node)
+
+```bash
+bash 05-create-pools.sh
+```
+
+It creates:
+
+- **`vm-pool`** for VM and container disks, registered as Proxmox storage.
+  By hand: `pveceph pool create vm-pool --pg_autoscale_mode on
+  --target_size_ratio 0.8 --add_storages`.
+- **`cephfs`**, a shared filesystem that all *nodes* mount, for ISO images,
+  container templates and small backups. It needs an MDS on each node (one
+  active, two standby), which the script also creates.
+
+Two settings matter:
+
+- `size=3, min_size=2` (the default): 3 copies, and I/O continues with 2.
+  **Do not lower these.** `size=2` risks data loss on the first bad disk;
+  `min_size=1` can lose writes that were already confirmed.
+- `pg_autoscale_mode on`: Ceph chooses the number of placement groups. A
+  Proxmox pool defaults to `warn` instead, which never acts and can leave the
+  cluster in `HEALTH_WARN`.
+
+**Guests cannot mount CephFS.** Ceph listens only on the mesh, which guests
+cannot reach, and that is good: a guest with Ceph's admin key could delete
+every pool. Share files between guests over SMB or NFS from one of them, as
+the servarr and cloud-data VMs do. The media library is on servarr's own disk
+in `vm-pool` (docs/08).
+
+### Optional: SSDs for guests, HDDs for media
+
+Only worth it if **every** node has at least one SSD data disk. Do it right
+after `05-create-pools.sh` and **before creating guests**:
 
 ```bash
 ceph osd crush rule create-replicated fast default host ssd
 ceph osd crush rule create-replicated bulk default host hdd
-pveceph pool create vm-pool    --crush_rule fast --add_storages
-pveceph pool create media-pool --crush_rule bulk --add_storages
+pveceph pool set vm-pool --crush_rule fast
+pveceph pool create media-pool --crush_rule bulk --pg_autoscale_mode on --add_storages
+# every pool needs one of the two rules, or the autoscaler ignores them all
+ceph osd pool set .mgr crush_rule fast
+ceph osd pool set cephfs_metadata crush_rule fast
+ceph osd pool set cephfs_data crush_rule bulk
 ```
 
-## 6. CephFS (optional)
+Then set `MEDIA_POOL="media-pool"` in `cluster.env` and copy it to every node.
+The create scripts then put the large data disks there. If you skip this step,
+the media disk goes to the small SSD pool and fills it.
 
-RBD gives VMs block disks; **CephFS** is a shared POSIX filesystem all
-*nodes* can mount simultaneously — handy for ISOs, container templates,
-backups, and snippets visible from every node. (The media library itself
-lives on an RBD data disk inside the servarr VM — see `docs/08` — since
-VMs on the LAN can't reach the Ceph mesh directly.)
+The 55% limit below then applies to each disk class separately
+(`ceph df` lists both, and `99-health-check.sh` then checks both). A side benefit: a full media pool no longer stops the
+guests on `vm-pool`.
+
+## 6. Final health check
 
 ```bash
-# MDS on every node (1 active + 2 standby)
-pveceph mds create        # run on each node
-
-# filesystem + Proxmox storage entry (node1)
-pveceph fs create --name cephfs --add-storage
+ceph -s          # HEALTH_OK, 3 mons, 15 osds up and in
+ceph df          # 27 TB raw shows as about 24.6 TiB
+bash 99-health-check.sh
 ```
 
-Then in *Datacenter → Storage → cephfs* enable content types you want
-(ISO image, backup, snippets…). VMs can mount it via the kernel client:
-`mount -t ceph :/ /mnt/media -o name=admin,secretfile=…` or better, a
-dedicated cephx client key.
+## Capacity: never go above 55% raw
 
-## 7. Final health check
+`ceph df` → `%RAW USED` must stay **below 55%**. With this hardware that is
+about **4.95 TB** of data (each byte is stored three times).
+`99-health-check.sh` fails above it.
 
-```bash
-ceph -s          # HEALTH_OK, 3 mons, 3 osds up/in (or more)
-ceph df          # capacity sanity check
-ceph osd tree    # one branch per host
+Why so low? There are three hosts and three copies, so every host holds one
+complete copy. When a disk dies, its data can only be rebuilt on the *other
+disks of the same host*.
+
+```
+Each node:                      9 TB, of which 2 disks have 3 TB
+One 3 TB disk dies:             6 TB left on that node
+Ceph stops rebuilding at 90%:   5.4 TB must hold the node's full copy
+5.4 of 9 TB                     60%, minus some margin because disks
+                                never fill evenly → 55%
 ```
 
-Or `scripts/99-health-check.sh` for the whole cluster in one shot.
+What happens above it: at 85% per OSD Ceph warns, at 90% rebuilding stops, and
+at **95% all writes stop — for every guest, not only the one that filled the
+disk**. At 70% a single dead 3 TB disk is enough to get there.
 
-## Capacity discipline
+- `MAX AVAIL` in `ceph df` already accounts for the three copies, but it goes
+  up to the full mark. It does not know the 55% rule.
+- The guests' disks are thin: they take space as they fill, and together they
+  could ask for more than there is. `bash scripts/validate-repo.sh` adds up all
+  disk sizes in `cluster.env` and fails if they exceed the safe capacity. Run it
+  before you enlarge a disk or add a guest. Backups on CephFS and disks you make
+  by hand are not in that sum.
+- More room: add disks to **all three** nodes (docs/07).
 
-- `ceph df` `MAX AVAIL` already accounts for replication.
-- Alarms fire at 85% (near-full) and writes stop at 95% (full). On a
-  3-node cluster **treat ~70% as full**: if a disk dies, its data must
-  re-replicate into the remaining space — leave room for that.
+Next: `docs/06-ha-and-vms.md`.

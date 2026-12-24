@@ -17,16 +17,27 @@ DB_DEV="${2:-}"
 
 [[ -n "$DISK" ]] || die "usage: $0 /dev/sdX [db_device]"
 [[ -b "$DISK" ]] || die "$DISK is not a block device"
+[[ -z "$DB_DEV" || -b "$DB_DEV" ]] || die "$DB_DEV is not a block device"
 [[ -f /etc/pve/ceph.conf ]] || die "Ceph not initialized — run 03-setup-ceph.sh first"
 
-# refuse the OS disk
-ROOT_DISK="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2>/dev/null | head -n1 || true)"
-if [[ -n "$ROOT_DISK" && "$DISK" == "/dev/${ROOT_DISK}" ]]; then
+DISK="$(readlink -f "$DISK")"        # accept /dev/disk/by-id/... too
+
+# refuse the OS disk (root is an LVM volume: follow it down to the disks)
+ROOT_DISKS="$(lsblk -nrspo NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2 == "disk" {print $1}')" || true
+[[ -n "$ROOT_DISKS" ]] || die "cannot tell which disk holds the root filesystem — refusing to wipe anything"
+if grep -qxF "$DISK" <<<"$ROOT_DISKS"; then
     die "$DISK holds the root filesystem — refusing"
 fi
 
+# refuse OSDs: they are never mounted, so the mount check below misses them
+if lsblk -nro NAME "$DISK" | grep '^ceph--' >/dev/null || ceph-volume lvm list "$DISK" >/dev/null 2>&1; then
+    lsblk -o NAME,SIZE,TYPE,MODEL,SERIAL "$DISK"
+    ceph-volume lvm list "$DISK" || true
+    die "$DISK is already a Ceph OSD (id above). To replace it: docs/07-troubleshooting.md. If it is a leftover of an OLD cluster: ceph-volume lvm zap $DISK --destroy"
+fi
+
 # refuse mounted disks
-if lsblk -no MOUNTPOINT "$DISK" | grep -q .; then
+if [[ -n "$(lsblk -no MOUNTPOINT "$DISK" | tr -d '[:space:]')" ]]; then
     lsblk "$DISK"
     die "$DISK has mounted partitions — unmount first if you really mean it"
 fi
@@ -46,7 +57,7 @@ if [[ "${OSD_ENCRYPT:-no}" == "yes" ]]; then
 else
     log "Creating OSD on ${DISK}"
 fi
-[[ -n "$DB_DEV" ]] && OSD_OPTS+=(--db_dev "$DB_DEV")
+if [[ -n "$DB_DEV" ]]; then OSD_OPTS+=(--db_dev "$DB_DEV"); fi
 pveceph osd create "$DISK" "${OSD_OPTS[@]}"
 
 if [[ -n "${OSD_MEMORY_TARGET}" ]]; then
@@ -56,3 +67,8 @@ fi
 
 echo
 ceph osd tree
+if [[ "${OSD_ENCRYPT:-no}" == "yes" ]]; then
+    echo
+    log "This OSD has a NEW encryption key. After the last disk, save all keys"
+    log "outside the cluster:  ceph config-key dump | grep dm-crypt   (docs/05-ceph.md)"
+fi

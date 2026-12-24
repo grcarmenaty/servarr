@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Default stub: record the call and succeed. Set FAIL_ON=<regex> to make
+# matching calls fail, OUT_<command>=<text> to give a command some output.
+me="$(basename "$0")"
+echo "$FAKE_NODE $me $*" >> "$CALLS"
+if [[ -n "${FAIL_ON:-}" && "$me $*" =~ $FAIL_ON ]]; then echo "$me: forced failure" >&2; exit 1; fi
+v="OUT_${me//-/_}"; if [[ -n "${!v:-}" ]]; then echo "${!v}"; fi
+exit 0

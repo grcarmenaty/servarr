@@ -15,11 +15,13 @@ MODE="${1:-}"
 
 case "$MODE" in
 install)
-    if command -v ceph >/dev/null 2>&1 && ceph --version >/dev/null 2>&1; then
+    # /usr/bin/ceph proves nothing: every Proxmox node ships the client.
+    if [[ -x /usr/bin/ceph-mon && -x /usr/bin/ceph-osd && -x /usr/bin/ceph-mds && -x /usr/sbin/ceph-volume ]]; then
         log "Ceph packages already installed: $(ceph --version)"
     else
         log "Installing Ceph (no-subscription repository)"
-        pveceph install --repository no-subscription
+        # Answers pveceph's "continue (y/N)?" and apt's prompt.
+        pveceph install --repository no-subscription < <(yes)
     fi
     ;;
 init)
@@ -35,13 +37,14 @@ init)
 mon)
     [[ -f /etc/pve/ceph.conf ]] || die "run 'init' on ${NODE_NAMES[0]} first"
     host="$(hostname)"
-    if ceph mon dump 2>/dev/null | grep -q "mon\.${host}\b"; then
+    if [[ -d "/var/lib/ceph/mon/ceph-${host}" ]]; then
         log "MON already exists on ${host}"
     else
         log "Creating monitor on ${host}"
         pveceph mon create
     fi
-    if ceph mgr dump 2>/dev/null | grep -q "\"${host}\""; then
+    # Creating the first monitor also creates a manager.
+    if [[ -d "/var/lib/ceph/mgr/ceph-${host}" ]]; then
         log "MGR already exists on ${host}"
     else
         log "Creating manager on ${host}"

@@ -1,10 +1,9 @@
 # 12 — Software Catalog & Open-Source Audit
 
-Everything this platform runs, with license, source repository, and
-project site. **Audit verdict: the entire stack is free and open-source
-software** — every license below is OSI-approved (GPL/AGPL/LGPL, Apache,
-MIT, BSD, MPL, PostgreSQL). One component was *replaced* to keep that
-true, and a few *optional external services* are flagged at the bottom.
+Everything this platform runs, with licence, source and website. All of it is
+open source under OSI-approved licences, **except**: Open WebUI (source available,
+with a clause that protects its branding) and, only if you use a graphics card,
+NVIDIA's driver (proprietary). Optional outside services are listed at the end.
 
 **The one fix the audit forced:** Redis changed to non-open licenses
 (RSALv2/SSPL) from v7.4 in 2024, which made the `redis:7` Docker tag a
@@ -35,25 +34,20 @@ AGPL option, but Valkey is the clean community answer.)
 | Xfce | desktop environment in desktop VMs | GPL/LGPL | [gitlab.xfce.org](https://gitlab.xfce.org) | [xfce.org](https://xfce.org) |
 | noVNC / SPICE | in-browser + rich VM consoles (part of PVE) | MPL-2.0 / LGPL | [github.com/novnc/noVNC](https://github.com/novnc/noVNC) · [spice-space.org](https://www.spice-space.org) | [virt-viewer](https://virt-manager.org) |
 
-## AI tier (VM 207 *or* LXC 108, CPU by default)
-
-Runs as either a Docker VM (`scripts/16`) or a native LXC
-(`scripts/17`) — same software, see docs/16 for the trade-off. The LXC
-path installs Ollama via its official script and Open WebUI + the voice
-services from PyPI (all the same projects/licenses below).
-
+## AI server and maintenance agent (docs/16, docs/17)
 
 | Software | Role | License | Source | Site/Docs |
 |----------|------|---------|--------|-----------|
-| Ollama | LLM inference server (CPU, optional GPU) | MIT | [github.com/ollama/ollama](https://github.com/ollama/ollama) | [ollama.com](https://ollama.com) |
-| llama.cpp | inference engine under Ollama | MIT | [github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | — |
+| llama.cpp | runs the language model | MIT | [github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | [server docs](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) |
+| Qwen4-35B-A3B, Qwen3.8-27B, Qwen3.5-4B (abliterated builds) | the models | Apache-2.0 | listed in `ai/models.tsv` | docs/16 |
+| aiops | maintenance agent, part of this repo | see LICENSE | `aiops/` | docs/17 |
 | Open WebUI | authenticated chat UI + OpenAI-compatible API | ⚠ "Open WebUI License" — BSD-3 **plus a branding-protection clause** (≥ v0.6); not OSI-listed. Functionally open; the one licensing asterisk in the stack. Pure-MIT alternative: [LibreChat](https://github.com/danny-avila/LibreChat) | [github.com/open-webui/open-webui](https://github.com/open-webui/open-webui) | [docs.openwebui.com](https://docs.openwebui.com) |
 | Wyoming Whisper | local speech-to-text (Home Assistant voice) | MIT | [github.com/rhasspy/wyoming-faster-whisper](https://github.com/rhasspy/wyoming-faster-whisper) | [rhasspy](https://github.com/rhasspy) |
 | Wyoming Piper | local text-to-speech | MIT | [github.com/rhasspy/wyoming-piper](https://github.com/rhasspy/wyoming-piper) | [piper samples](https://rhasspy.github.io/piper-samples/) |
-| nvidia-container-toolkit *(only if the 960 is attached)* | GPU access for containers | Apache-2.0 | [github.com/NVIDIA/nvidia-container-toolkit](https://github.com/NVIDIA/nvidia-container-toolkit) | [docs](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/) |
-| NVIDIA driver + CUDA *(optional GPU path only)* | GPU driver/runtime | **proprietary** — the only non-FOSS software component, and now **fully optional**: the default CPU path uses none of it | [nvidia.com/drivers](https://www.nvidia.com/en-us/drivers/) | flagged deliberately |
+| nvidia-container-toolkit *(only with a graphics card)* | GPU access for containers | Apache-2.0 | [github.com/NVIDIA/nvidia-container-toolkit](https://github.com/NVIDIA/nvidia-container-toolkit) | [docs](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/) |
+| NVIDIA driver + CUDA *(optional GPU path only)* | GPU driver/runtime | **proprietary**; the default CPU profile does not use it | [nvidia.com/drivers](https://www.nvidia.com/en-us/drivers/) | flagged deliberately |
 
-## Core services (LXCs 101–106)
+## Core services (LXCs 101–107)
 
 | Software | Role | License | Source | Site/Docs |
 |----------|------|---------|--------|-----------|
@@ -69,24 +63,24 @@ services from PyPI (all the same projects/licenses below).
 | Software | Role | License | Source | Site/Docs |
 |----------|------|---------|--------|-----------|
 | Jellyfin | media server | GPL-2.0 | [github.com/jellyfin/jellyfin](https://github.com/jellyfin/jellyfin) | [jellyfin.org](https://jellyfin.org/docs/) |
-| Jellyseerr | request portal | MIT | [github.com/fallenbagel/jellyseerr](https://github.com/fallenbagel/jellyseerr) | [docs.jellyseerr.dev](https://docs.jellyseerr.dev) |
+| Seerr | request portal (successor of Jellyseerr and Overseerr) | MIT | [github.com/seerr-team/seerr](https://github.com/seerr-team/seerr) | [docs.seerr.dev](https://docs.seerr.dev) |
 | Sonarr | TV automation | GPL-3.0 | [github.com/Sonarr/Sonarr](https://github.com/Sonarr/Sonarr) | [sonarr.tv](https://sonarr.tv) · [wiki](https://wiki.servarr.com/sonarr) |
 | Radarr | movie automation | GPL-3.0 | [github.com/Radarr/Radarr](https://github.com/Radarr/Radarr) | [radarr.video](https://radarr.video) · [wiki](https://wiki.servarr.com/radarr) |
 | Lidarr | music automation | GPL-3.0 | [github.com/Lidarr/Lidarr](https://github.com/Lidarr/Lidarr) | [lidarr.audio](https://lidarr.audio) · [wiki](https://wiki.servarr.com/lidarr) |
-| Unpackerr *(commented)* | auto-extract rar'd downloads | MIT | [github.com/Unpackerr/unpackerr](https://github.com/Unpackerr/unpackerr) | [unpackerr.zip](https://unpackerr.zip) |
-| Recyclarr *(commented)* | TRaSH profile sync for Sonarr/Radarr | MIT | [github.com/recyclarr/recyclarr](https://github.com/recyclarr/recyclarr) | [recyclarr.dev](https://recyclarr.dev) |
-| Whisparr *(commented)* | the adult *arr | GPL-3.0 | [github.com/Whisparr/Whisparr](https://github.com/Whisparr/Whisparr) | [wiki](https://wiki.servarr.com/whisparr) |
+| Unpackerr *(optional)* | auto-extract rar'd downloads | MIT | [github.com/Unpackerr/unpackerr](https://github.com/Unpackerr/unpackerr) | [unpackerr.zip](https://unpackerr.zip) |
+| Recyclarr *(optional)* | TRaSH profile sync for Sonarr/Radarr | MIT | [github.com/recyclarr/recyclarr](https://github.com/recyclarr/recyclarr) | [recyclarr.dev](https://recyclarr.dev) |
+| Whisparr *(optional)* | the adult *arr | GPL-3.0 | [github.com/Whisparr/Whisparr](https://github.com/Whisparr/Whisparr) | [wiki](https://wiki.servarr.com/whisparr) |
 | Prowlarr | indexer manager | GPL-3.0 | [github.com/Prowlarr/Prowlarr](https://github.com/Prowlarr/Prowlarr) | [wiki](https://wiki.servarr.com/prowlarr) |
 | Bazarr | subtitles | GPL-3.0 | [github.com/morpheus65535/bazarr](https://github.com/morpheus65535/bazarr) | [bazarr.media](https://www.bazarr.media) · [wiki](https://wiki.bazarr.media) |
 | qBittorrent | torrent download client | GPL-2.0+ | [github.com/qbittorrent/qBittorrent](https://github.com/qbittorrent/qBittorrent) | [qbittorrent.org](https://www.qbittorrent.org) |
 | NZBGet | Usenet download client | GPL-2.0 | [github.com/nzbgetcom/nzbget](https://github.com/nzbgetcom/nzbget) (maintained fork) | [nzbget.com](https://nzbget.com) |
-| Gluetun | VPN container + kill switch | MIT | [github.com/qdm12/gluetun](https://github.com/qdm12/gluetun) | [wiki](https://github.com/qdm12/gluetun-wiki) |
+| Gluetun | VPN container + kill switch | MIT | [github.com/passteque/gluetun](https://github.com/passteque/gluetun) | [wiki](https://github.com/qdm12/gluetun-wiki) |
 | FlareSolverr | Cloudflare challenge solver | MIT | [github.com/FlareSolverr/FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) | — |
 | Audiobookshelf | audiobooks + podcasts | GPL-3.0 | [github.com/advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf) | [audiobookshelf.org](https://www.audiobookshelf.org) |
 | Kavita | ebooks, comics, manga | GPL-3.0 | [github.com/Kareadita/Kavita](https://github.com/Kareadita/Kavita) | [kavitareader.com](https://www.kavitareader.com) · [wiki](https://wiki.kavitareader.com) |
 | LazyLibrarian | books/audiobooks automation (Readarr substitute) | GPL-3.0 | [gitlab.com/LazyLibrarian/LazyLibrarian](https://gitlab.com/LazyLibrarian/LazyLibrarian) | [docs](https://lazylibrarian.gitlab.io) |
 | Kapowarr | comics automation | GPL-3.0 | [github.com/Casvt/Kapowarr](https://github.com/Casvt/Kapowarr) | [docs](https://casvt.github.io/Kapowarr/) |
-| ErsatzTV | live TV channels from the library | Zlib | [github.com/ErsatzTV/ErsatzTV](https://github.com/ErsatzTV/ErsatzTV) | [ersatztv.org](https://ersatztv.org) |
+| ErsatzTV | live TV channels from the library | Zlib | [github.com/ErsatzTV/legacy](https://github.com/ErsatzTV/legacy) | [ersatztv.org](https://ersatztv.org) |
 | RomM | retro-game ROM library manager | AGPL-3.0 | [github.com/rommapp/romm](https://github.com/rommapp/romm) | [docs.romm.app](https://docs.romm.app) |
 | Samba | SMB share of the library | GPL-3.0 | [gitlab.com/samba-team](https://gitlab.com/samba-team/samba) | [samba.org](https://www.samba.org) |
 | LinuxServer.io images | container packaging | GPL-3.0 | [github.com/linuxserver](https://github.com/linuxserver) | [linuxserver.io](https://www.linuxserver.io) · [docs](https://docs.linuxserver.io) |
@@ -143,12 +137,8 @@ everything still runs, minus that convenience.
 
 ## Evaluated for later (all FOSS unless flagged, deliberately not installed yet)
 
-Capacity reality check before adding from this list: ~57 GB of HA-protected
-RAM against ~80 GB two-survivor headroom means roughly **15–20 GB of
-comfortable HA budget left** (pinned/experimental guests can go beyond —
-they don't need absorbing). cloud-data (8 GB) comfortably takes 2–3 more
-small web apps; heavier/ML tools want a dedicated GPU the cluster
-doesn't have (the 4 GB GTX 960 is too small for image gen).
+The cluster's memory is fully planned (docs/00), so adding something big means
+removing something or buying memory. Small web apps still fit on cloud-data.
 
 | Software | What | License | Links | Why not yet |
 |----------|------|---------|-------|-------------|
@@ -161,7 +151,7 @@ doesn't have (the 4 GB GTX 960 is too small for image gen).
 | LibreNMS | SNMP network monitoring | GPL-3.0 | [github](https://github.com/librenms/librenms) · [librenms.org](https://www.librenms.org) | valuable once a managed switch exists |
 | Pi-hole | AdGuard alternative | EUPL-1.2 | [github](https://github.com/pi-hole/pi-hole) · [pi-hole.net](https://pi-hole.net) | AdGuard Home chosen (single binary, DoH out of the box) |
 | Suwayomi | manga downloader/server (pairs with Kavita) | MPL-2.0 | [github](https://github.com/Suwayomi/Suwayomi-Server) | add to the servarr compose if manga sources beyond Kapowarr are wanted |
-| ComfyUI | Stable Diffusion image generation | GPL-3.0 | [github](https://github.com/comfyanonymous/ComfyUI) | needs a real GPU (the 4 GB 960 is too small for SDXL); revisit with a bigger card |
+| ComfyUI | Stable Diffusion image generation | GPL-3.0 | [github](https://github.com/comfyanonymous/ComfyUI) | possible with the Tesla P40, but it would have to share the card with the language model |
 | Crafty Controller | Minecraft server manager | GPL-3.0 (⚠ the game server itself is proprietary Mojang software) | [gitlab](https://gitlab.com/crafty-controller/crafty-4) · [craftycontrol.com](https://craftycontrol.com) | own VM, easy to make a desktop-factory sibling |
 
 **Deliberately skipped as redundant** (already covered by something

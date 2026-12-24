@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Provision ntfy (self-hosted push notifications) inside the ntfy LXC.
 # Pushed + run by 11-create-core-lxcs.sh; @TOKENS@ substituted before push.
+# Safe to re-run: passwords and tokens are kept.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 echo "==> base packages + unattended security updates"
 apt-get update
-apt-get install -y curl ca-certificates gnupg apt-transport-https unattended-upgrades
+apt-get install -y curl ca-certificates openssl unattended-upgrades
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -15,29 +16,70 @@ EOF
 if ! command -v ntfy >/dev/null 2>&1; then
     echo "==> installing ntfy (official repo)"
     mkdir -p /etc/apt/keyrings
-    curl -fsSL https://archive.heckel.io/apt/pubkey.txt \
-        | gpg --dearmor -o /etc/apt/keyrings/archive.heckel.io.gpg
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/archive.heckel.io.gpg] https://archive.heckel.io/apt debian main" \
-        > /etc/apt/sources.list.d/archive.heckel.io.list
+    curl -fsSL -o /etc/apt/keyrings/ntfy.gpg https://archive.ntfy.sh/apt/keyring.gpg
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/ntfy.gpg] https://archive.ntfy.sh/apt stable main" \
+        > /etc/apt/sources.list.d/ntfy.list
     apt-get update
     apt-get install -y ntfy
 fi
 
+echo "==> credentials"
+# Kept in /root (mode 600). Delete a file and re-run to replace that secret.
+umask 077
+NEW_PASSWORD=""
+if [[ ! -s /root/owner.password ]]; then
+    openssl rand -hex 10 > /root/owner.password
+    NEW_PASSWORD="$(cat /root/owner.password)"
+fi
+for user in kuma aiops; do
+    [[ -s "/root/${user}.token" ]] || ntfy token generate > "/root/${user}.token"
+done
+hash_of() { # "ntfy user hash" asks for the password twice on stdin
+    printf '%s\n%s\n' "$1" "$1" | ntfy user hash 2>&1 | grep -oE '\$2a\$.{56}$'
+}
+OWNER_HASH="$(hash_of "$(cat /root/owner.password)")"
+# These two only ever use their token, so nobody needs their password.
+KUMA_HASH="$(hash_of "$(openssl rand -hex 16)")"
+AIOPS_HASH="$(hash_of "$(openssl rand -hex 16)")"
+
 echo "==> configuring"
+# ntfy creates and updates these users, rules and tokens at every start.
 cat > /etc/ntfy/server.yml <<EOF
 base-url: "http://ntfy.@DOMAIN@"
 listen-http: ":80"
+behind-proxy: true
 cache-file: /var/cache/ntfy/cache.db
 attachment-cache-dir: /var/cache/ntfy/attachments
-behind-proxy: true
+
+# Instant delivery on iPhones: ntfy.sh gets a hash of the topic URL and the
+# message ID, never the text. The phone then fetches the message from here.
+upstream-base-url: "https://ntfy.sh"
+
+auth-file: /var/lib/ntfy/user.db
+auth-default-access: deny-all
+auth-users:
+  - "owner:${OWNER_HASH}:admin"
+  - "kuma:${KUMA_HASH}:user"
+  - "aiops:${AIOPS_HASH}:user"
+auth-access:
+  - "kuma:alerts:write-only"
+  - "aiops:cluster:write-only"
+auth-tokens:
+  - "kuma:$(cat /root/kuma.token)"
+  - "aiops:$(cat /root/aiops.token)"
 EOF
-mkdir -p /var/cache/ntfy
-chown -R ntfy:ntfy /var/cache/ntfy 2>/dev/null || true
+chown root:ntfy /etc/ntfy/server.yml
+chmod 640 /etc/ntfy/server.yml
 
-systemctl enable --now ntfy
+systemctl enable ntfy
 systemctl restart ntfy
+for _ in {1..15}; do curl -fsS http://127.0.0.1/v1/health >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS http://127.0.0.1/v1/health >/dev/null \
+    || { journalctl -u ntfy -n 20 --no-pager; echo "ERROR: ntfy does not answer"; exit 1; }
 
-echo "==> done. Server: http://@NTFY_IP@ / http://ntfy.@DOMAIN@"
-echo "    Point Uptime Kuma notifications and the ntfy phone app at it"
-echo "    (topics are open on the LAN — add auth if that ever bothers you:"
-echo "     docs.ntfy.sh/config/#access-control)"
+echo "==> done. Server: http://@THIS_IP@ / http://ntfy.@DOMAIN@"
+if [[ -n "$NEW_PASSWORD" ]]; then
+    echo "    Login for the phone app and the web page (shown only now):"
+    echo "      owner / ${NEW_PASSWORD}"
+fi
+echo "    Uptime Kuma's access token: pct exec @THIS_ID@ -- cat /root/kuma.token"

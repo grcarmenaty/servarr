@@ -1,0 +1,9 @@
+# SearXNG settings. bootstrap.sh copies this once to
+# /mnt/clouddata/config/searxng/settings.yml: edit it there, then
+# `docker compose restart searxng`. Everything not named here keeps its default.
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json    # for the AI assistant's web search (docs/16)

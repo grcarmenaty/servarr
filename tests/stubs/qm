@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# qm/pct stub with just enough state: create writes a config on this node, and
+# like the real tools it does not see guests that live on other nodes.
+me="$(basename "$0")"; echo "$FAKE_NODE $me $*" >> "$CALLS"
+if [[ -n "${FAIL_ON:-}" && "$me $*" =~ $FAIL_ON ]]; then echo "$me: forced failure" >&2; exit 1; fi
+kind=qemu-server; [[ "$me" == pct ]] && kind=lxc
+verb="$1"; id="${2:-}"; conf="/etc/pve/nodes/${FAKE_NODE}/${kind}/${id}.conf"
+opt() { local p=""; for a in "${@:2}"; do [[ "$p" == "$1" ]] && { echo "$a"; return; }; p="$a"; done; }
+case "$verb" in
+    list|help) exit 0 ;;
+    disk) exit 0 ;;
+    create) [[ -e "$conf" ]] && { echo "$id already exists" >&2; exit 1; }
+            { echo "name: $(opt --name "$@")$(opt --hostname "$@")"; t="$(opt --tags "$@")"; [[ -n "$t" ]] && echo "tags: $t"; } > "$conf" ;;
+    *) [[ -e "$conf" ]] || { echo "Configuration file '$conf' does not exist" >&2; exit 2; } ;;
+esac
+case "$verb" in
+    set) [[ "$(opt --delete "$@")" == tags ]] && sed -i '/^tags:/d' "$conf"
+         for n in 0 1; do v="$(opt "--hostpci$n" "$@")"; [[ -n "$v" ]] && echo "hostpci$n: $v" >> "$conf"; done ;;
+    config) cat "$conf" ;;
+    status) if grep -q '^running' "$conf"; then echo "status: running"; else echo "status: stopped"; fi ;;
+    start) grep -q '^running' "$conf" || echo "running" >> "$conf" ;;
+    stop|shutdown) sed -i '/^running/d' "$conf" ;;
+esac
+exit 0

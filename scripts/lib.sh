@@ -1,26 +1,33 @@
-# Shared helpers for the setup scripts. Sourced, not executed.
+# shellcheck shell=bash
+# Shared helpers for the scripts that run ON A PROXMOX NODE. Sourced, not run.
+# (Helpers for the inside of the guests are in guest-lib.sh.)
 
 set -euo pipefail
+shopt -s inherit_errexit      # without it, set -e is off inside $( ) and failures go unseen
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
 if [[ ! -f "${SCRIPT_DIR}/cluster.env" ]]; then
-    echo "ERROR: ${SCRIPT_DIR}/cluster.env not found. Copy the whole scripts/ dir." >&2
+    echo "ERROR: ${SCRIPT_DIR}/cluster.env not found. Copy the whole repo to the node." >&2
     exit 1
 fi
 # shellcheck source=cluster.env
 source "${SCRIPT_DIR}/cluster.env"
+if [[ -f "${SCRIPT_DIR}/cluster.local.env" ]]; then
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/cluster.local.env"
+fi
 
 log()  { echo -e "\e[1;32m==>\e[0m $*"; }
 warn() { echo -e "\e[1;33mWARN:\e[0m $*" >&2; }
 die()  { echo -e "\e[1;31mERROR:\e[0m $*" >&2; exit 1; }
 
-require_root() {
-    [[ $EUID -eq 0 ]] || die "run as root"
-}
-
-require_pve() {
-    command -v pveversion >/dev/null 2>&1 || die "this doesn't look like a Proxmox VE node"
+require_root() { [[ $EUID -eq 0 ]] || die "run as root"; }
+require_pve()  { command -v pveversion >/dev/null 2>&1 || die "this doesn't look like a Proxmox VE node"; }
+require_ceph_pool() {
+    [[ -f /etc/pve/ceph.conf ]] || die "Ceph is not set up yet (RUNBOOK Phase 6)"
+    pvesm status --storage "$1" >/dev/null 2>&1 || die "storage '$1' not found (RUNBOOK Phase 7)"
 }
 
 confirm() {
@@ -29,11 +36,137 @@ confirm() {
     [[ "$reply" =~ ^[Yy]$ ]]
 }
 
-# index of this host in NODE_NAMES, or empty
+# Index of this host in NODE_NAMES, or empty.
 this_node_index() {
     local host i
     host="$(hostname)"
     for i in "${!NODE_NAMES[@]}"; do
-        [[ "${NODE_NAMES[$i]}" == "$host" ]] && { echo "$i"; return; }
+        if [[ "${NODE_NAMES[$i]}" == "$host" ]]; then echo "$i"; fi
     done
+}
+
+# SSH to another cluster node. Proxmox keeps one known_hosts file per node.
+node_ssh() { # node_ssh <node> <command...>
+    local node="$1"; shift
+    if [[ "$node" == "$(hostname)" ]]; then bash -c "$*"; return; fi
+    ssh -o BatchMode=yes -o HostKeyAlias="$node" \
+        -o UserKnownHostsFile="/etc/pve/nodes/${node}/ssh_known_hosts" \
+        -o GlobalKnownHostsFile=none "root@${node}" "$@"
+}
+
+# ── guests, cluster-wide ─────────────────────────────────────────────────
+# qm/pct only see guests on the local node; /etc/pve shows the whole cluster.
+guest_conf() { # guest_conf <id> → path of its config, or nothing
+    compgen -G "/etc/pve/nodes/*/qemu-server/$1.conf" || compgen -G "/etc/pve/nodes/*/lxc/$1.conf" || true
+}
+guest_node() { # guest_node <id> → node it lives on, or nothing
+    local conf; conf="$(guest_conf "$1")"
+    if [[ -n "$conf" ]]; then conf="${conf#/etc/pve/nodes/}"; echo "${conf%%/*}"; fi
+}
+
+# should_create <id> <name>: true only when the guest is missing and planned
+# for this node. A half-created guest stops the script instead of passing as done.
+should_create() {
+    local id="$1" name="$2" conf where planned
+    conf="$(guest_conf "$id")"
+    if [[ -n "$conf" ]]; then
+        where="$(guest_node "$id")"
+        if grep -q '^tags:.*provisioning' "$conf"; then
+            die "${name} (${id}) on ${where} is half-created: an earlier run failed. Remove it there ('qm destroy ${id} --purge' or 'pct destroy ${id} --purge') and run this again"
+        fi
+        log "${name} (${id}) already exists on ${where} — nothing to create"
+        return 1
+    fi
+    planned="${GUEST_NODE[$id]:-}"
+    [[ -n "$planned" ]] || die "${name} (${id}) has no node in GUEST_NODE (cluster.env)"
+    if [[ "$planned" != "$(hostname)" ]]; then
+        log "${name} (${id}) is planned for ${planned} — run this script there too"
+        return 1
+    fi
+}
+
+# Public keys every guest accepts: all cluster nodes' root keys + your PC's.
+guest_keyfile() {
+    local f; f="$(mktemp)"
+    grep -E '^(ssh-|ecdsa-|sk-)' /etc/pve/priv/authorized_keys 2>/dev/null | sort -u > "$f" || true
+    if [[ -n "${ADMIN_SSH_PUBKEY:-}" ]]; then echo "$ADMIN_SSH_PUBKEY" >> "$f"; fi
+    [[ -s "$f" ]] || die "no SSH keys to put into the guest: form the cluster first, or set ADMIN_SSH_PUBKEY"
+    echo "$f"
+}
+
+DEBIAN_IMG="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+UBUNTU_IMG="https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+
+fetch_image() { # fetch_image <url> → local path
+    local img; img="/var/lib/vz/template/cloud/$(basename "$1")"
+    if [[ ! -f "$img" ]]; then
+        log "Downloading $(basename "$1")" >&2
+        mkdir -p "$(dirname "$img")"
+        wget -q --show-progress -O "${img}.part" "$1"
+        mv "${img}.part" "$img"
+    fi
+    echo "$img"
+}
+
+# create_vm <id> <name> <ip> <cores> <mem_mb> <root_gb> <user> <image-url> [data-disk] [extra qm create args...]
+#   data-disk: "<pool>:<GiB>[,option...]" or "" for none
+create_vm() {
+    local id="$1" name="$2" ip="$3" cores="$4" mem="$5" root_gb="$6" user="$7" url="$8" data="${9:-}"
+    shift 8; if [[ $# -gt 0 ]]; then shift; fi
+    should_create "$id" "$name" || return 0
+    require_ceph_pool "$VM_POOL"
+    local img keys
+    img="$(fetch_image "$url")"
+    keys="$(guest_keyfile)"
+
+    log "${name}: creating VM ${id} (${cores} cores, ${mem} MB RAM, ${ip})"
+    # The tag marks a guest as unfinished until the last step has worked.
+    qm create "$id" --name "$name" --memory "$mem" --cores "$cores" \
+        --cpu "$VM_CPU_TYPE" --net0 virtio,bridge=vmbr0 --scsihw virtio-scsi-single \
+        --agent enabled=1,fstrim_cloned_disks=1 --ostype l26 --onboot 1 \
+        --serial0 socket --vga serial0 --tags provisioning "$@"
+    qm set "$id" --scsi0 "${VM_POOL}:0,import-from=${img},discard=on,iothread=1"
+    qm disk resize "$id" scsi0 "${root_gb}G"
+    if [[ -n "$data" ]]; then
+        qm set "$id" --scsi1 "${data},discard=on,iothread=1"
+    fi
+    qm set "$id" --ide2 "${VM_POOL}:cloudinit" --boot order=scsi0 --ciuser "$user" \
+        --sshkeys "$keys" --ipconfig0 "ip=${ip}/${LAN_CIDR#*/},gw=${LAN_GATEWAY}" \
+        --nameserver "$LAN_DNS" --searchdomain "$DOMAIN" --ciupgrade 1
+    qm start "$id"
+    qm set "$id" --delete tags
+    rm -f "$keys"
+    log "${name}: created and booting"
+}
+
+# find_gpu [address]: PCI address (like 01:00) of this node's NVIDIA card.
+find_gpu() {
+    local addr="${1:-${AI_GPU_PCI:-}}" cards
+    if [[ -n "$addr" ]]; then
+        [[ "$addr" =~ ^[0-9a-f]{2}:[0-9a-f]{2}$ ]] || die "'${addr}' is not a PCI address like 01:00"
+        [[ "$(lspci -ns "$addr" -d 10de:)" ]] || die "no NVIDIA device at ${addr} on $(hostname)"
+        echo "$addr"; return
+    fi
+    # Display controllers only: 0300 (GTX 960) and 0302 (Tesla cards)
+    cards="$(lspci -nd 10de: | awk '$2 ~ /^030[02]:/ {sub(/\.[0-9]+$/, "", $1); print $1}')"
+    case "$(grep -c . <<<"$cards" || true)" in
+        0) die "no NVIDIA card in $(hostname) — is this the right node? (P40_NODE / GTX960_NODE in cluster.env)" ;;
+        1) echo "$cards" ;;
+        *) die "several NVIDIA cards ($(tr '\n' ' ' <<<"$cards")): set AI_GPU_PCI in cluster.env" ;;
+    esac
+}
+
+# ── LXC helpers ──────────────────────────────────────────────────────────
+lxc_template() { # → volume ID of the newest Debian 13 template, downloaded if needed
+    local t
+    pveam update >/dev/null || warn "could not refresh the template list"
+    t="$(pveam available --section system | awk '/debian-13-standard.*_amd64/ {print $2}' | sort -V | tail -1)"
+    [[ -n "$t" ]] || die "no Debian 13 template in 'pveam available'"
+    if ! pveam list local | grep "$t" >/dev/null; then pveam download local "$t" >&2; fi
+    echo "local:vztmpl/${t}"
+}
+lxc_start_wait() { # lxc_start_wait <id>: running, with working DNS
+    if ! pct status "$1" | grep running >/dev/null; then pct start "$1"; fi
+    pct exec "$1" -- bash -c 'for i in $(seq 1 30); do getent hosts deb.debian.org >/dev/null && exit 0; sleep 2; done; exit 1' \
+        || die "container $1 has no network or DNS"
 }

@@ -1,197 +1,211 @@
-# 16 — Self-Hosted AI Assistant + Local Voice
+# 16 — Local AI server
 
-An authenticated chat assistant at `http://chat.home.lan`, an
-authenticated **OpenAI-compatible API endpoint** for scripts and apps,
-and **local speech-to-text + text-to-speech** for a fully offline Home
-Assistant voice assistant — all inference on your own hardware, nothing
-leaves the house.
+A chat assistant at `http://chat.home.lan`, an API with keys for your own
+programs, speech for Home Assistant, and the model behind the maintenance agent
+(docs/17). Everything runs on your hardware; no text leaves the house.
 
-Stack (all in one VM):
+| Part | What it does | Address |
+|------|--------------|---------|
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` | runs the model | `10.0.0.27:8080`, API keys |
+| [Open WebUI](https://github.com/open-webui/open-webui) | accounts, chat page, per-user API keys | `chat.home.lan` |
+| Whisper, Piper ([Wyoming](https://github.com/rhasspy/wyoming)) | speech to text, text to speech | `:10300`, `:10301`, no login |
 
-- [Ollama](https://ollama.com) (MIT) — LLM inference
-- [Open WebUI](https://github.com/open-webui/open-webui) — auth, RBAC,
-  API keys, the chat UI
-- [Whisper](https://github.com/rhasspy/wyoming-faster-whisper) +
-  [Piper](https://github.com/rhasspy/wyoming-piper) — voice, spoken to
-  Home Assistant over the Wyoming protocol
+## Pick the hardware: `AI_PROFILE`
 
-## CPU-first by design (no dedicated GPU needed)
+One setting in `scripts/cluster.env` decides the machine, the driver, the image
+and the model. Clients always use the model name `local-main`, so nothing else
+changes when you switch.
 
-This runs on **CPU** by default, and that's the recommended shape:
+| `AI_PROFILE` | Hardware | Model (`local-main`) | VM |
+|---|---|---|---|
+| `cpu` (default) | none | Qwen3.5-4B Heretic, 2.8 GB | 12 cores, 10 GB, can move |
+| `gtx960` | GTX 960, 4 GB | the same | 6 cores, 8 GB, tied to its node |
+| `p40` | **Tesla P40, 24 GB (planned)** | Qwen4-35B-A3B OpenUncensored, 32 GB file | 8 cores, 20 GB, tied to its node |
 
-- The VM is a **normal migratable, HA-enrolled guest** like everything
-  else — a node dies, it restarts on a survivor. No passthrough, no
-  node pinning, no "run this only on the GPU node" caveats.
-- A Ryzen-class node runs 7–8B models at a usable **~5–10 tokens/sec** —
-  fine for a household assistant, drafting, summarizing, and Home
-  Assistant voice. It's about capability, not raw speed.
-- 12 GB RAM / 12 vCPU (`cluster.env`) is the starting allocation; bump
-  `AI_MEMORY_MB` if you run bigger models.
+**Start with `cpu` today.** It proves the whole chain (login, API, voice,
+maintenance reports) before you buy anything. It is slow: a maintenance report
+took 15 s with a 1.7B model and over 3 minutes with this 4B one on four busy
+cores. That is fine for a daily report and tiring for chat.
 
-| Item | Value |
-|------|-------|
-| VM | `ai` (207), 10.0.0.27, 12 vCPU / 12 GB — **HA-enrolled** |
-| Chat | `http://chat.home.lan` (authenticated) |
-| API | `http://chat.home.lan/api` (per-user keys) |
-| Voice | Whisper `:10300`, Piper `:10301` (Wyoming, for Home Assistant) |
-| Models | 300 G thin disk, backup-excluded (re-downloadable) |
+**The GTX 960 gains little.** 4 GB limits it to the same 4B model, and the VM
+can then no longer move between nodes. It is a stopgap, not the target.
+
+**The P40 is the real plan.** Its 24 GB hold a model that is useful for chat and
+for maintenance reports.
+
+## About the models
+
+All default models are *abliterated*: the internal direction that makes a model
+refuse has been removed. They answer without lecturing. Know the price:
+
+- They are **more confident when wrong**. For the Qwen4 build used here, an
+  independent test found no loss in maths or coding, but 7 points lower
+  truthfulness and 18 points more wrong answers to factual questions.
+- They **act when they should not**. Asked to do something none of their tools
+  could do, this build tried anyway 45% of the time; the original did 24%.
+  ([test results](https://github.com/MoAwadalla/abliteration-side-effects/blob/HEAD/RESULTS.md))
+- They will not refuse a harmful instruction, whoever wrote it. So limits have to
+  sit outside the model. docs/17 is built that way.
+
+`ai/models.tsv` pins each model by repository revision and SHA-256, and
+`fetch-models.sh` refuses a file that does not match.
+
+| Name | Profile | Why |
+|------|---------|-----|
+| `local-main` | p40 | [OpenUncensored Qwen4-35B-A3B](https://huggingface.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF), Apache-2.0. The only fully unlocked Qwen4 build with independent tests |
+| `local-stock` | p40, optional | the same model *before* abliteration, for comparison |
+| `local-dense` | p40, optional | [Qwen3.8-27B Heretic](https://huggingface.co/mradermacher/Qwen3.8-27B-heretic-ara-GGUF), Apache-2.0. A light edit that still refuses now and then; slower |
+| `local-main` | cpu, gtx960 | [Qwen3.5-4B Heretic](https://huggingface.co/darrellbest/Qwen3.5-4B-Heretic-GGUF), Apache-2.0. Avoid the huihui 4B build: an independent test found it badly damaged |
+
+Get an optional one with `cd ~/ai && bash fetch-models.sh local-dense` in the VM,
+then pick it in the chat page. Only one model fits on the card, so switching
+unloads the other.
 
 ## Deploy
 
 ```bash
-# on ANY node (no GPU, so no special placement):
-bash /root/scripts/16-create-ai-vm.sh
-
-# then:
-scp -r ai cloud@10.0.0.27:~ && ssh cloud@10.0.0.27
-cd ai && sudo bash bootstrap.sh        # CPU path: single pass
-# re-login for the docker group, then:
-docker compose up -d
-docker exec ollama ollama pull qwen3:8b
+# on every node (only the planned one acts):
+bash /root/servarr/scripts/16-create-ai-vm.sh
+# then on any node:
+bash /root/servarr/scripts/deploy-guest.sh ai
 ```
 
-### Authentication setup (the important 5 minutes)
+Right after that, do these in order:
 
-1. `http://chat.home.lan` → **Sign up** — the **first account created
-   becomes admin**. Do it immediately after `up -d`.
-2. `.env`: `ENABLE_SIGNUP=false` → `docker compose up -d`. Now only you
-   create users (*Admin Panel → Users*).
-3. Family members: role *user* — chat, not settings.
+1. Open `http://chat.home.lan` and **sign up. The first account is the admin**,
+   so do it before you tell anyone the address.
+2. Sign-ups close by themselves after that first account. Settings such as this
+   one live in Open WebUI's database, so changing the compose file later has no
+   effect: use *Admin Panel → Settings*.
+3. Create accounts for family members in *Admin Panel → Users*, role *user*. If they need API keys,
+   allow them for their group under *Admin Panel → Users → Groups*.
 
-### Using the API
+### Use the API
 
-Each user makes a key under *Settings → Account → API keys*, then:
+Create a key under *Settings → Account*, then:
 
 ```bash
 curl http://chat.home.lan/api/chat/completions \
-  -H "Authorization: Bearer sk-..." \
-  -H "Content-Type: application/json" \
-  -d '{"model":"qwen3:8b","messages":[{"role":"user","content":"hello"}]}'
+  -H "Authorization: Bearer sk-..." -H "Content-Type: application/json" \
+  -d '{"model":"local-main","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Anything OpenAI-compatible (scripts, IDE plugins, Karakeep's AI tagging
-in docs/10, Home Assistant's conversation agent) points at
-`http://chat.home.lan/api` with that key. Ollama's raw authless port
-never leaves the VM's loopback.
+### Voice in Home Assistant
 
-## Local voice for Home Assistant
+1. *Settings → Devices & services → Add integration → Wyoming Protocol*, twice:
+   `10.0.0.27` port `10300` (Whisper) and port `10301` (Piper).
+2. For the thinking part, Home Assistant's own OpenAI integration accepts only
+   OpenAI's servers. Install the community integration
+   [Local OpenAI LLM](https://github.com/skye-harris/hass_local_openai_llm) through
+   HACS. Server URL `http://10.0.0.27:8080/v1`, API key from the AI VM:
+   `grep HASS ~/ai/.env`. This combination has not been tried here.
+3. Join the three under *Settings → Voice assistants*.
 
-Whisper (speech→text) and Piper (text→speech) come up with the stack,
-speaking the **Wyoming protocol** on `:10300`/`:10301`. In Home
-Assistant (docs/09): *Settings → Devices → Add Integration → Wyoming*,
-add `10.0.0.27:10300` (Whisper) and `10.0.0.27:10301` (Piper). Build a
-voice assistant under *Settings → Voice assistants* using them plus the
-Ollama conversation agent — a **fully local "Hey Jarvis"** with no
-cloud, no Google, no Alexa. Language/voice are set in `.env`
-(`WHISPER_LANGUAGE`, `PIPER_VOICE` — [voice samples](https://rhasspy.github.io/piper-samples/)).
+An assistant that can switch things on should only see the devices you choose to
+expose to it. That list is the limit, not the model's judgement.
 
-## Model menu (CPU)
+### Web search
 
-| `ollama pull …` | Speed on CPU | Good for |
-|-----------------|--------------|----------|
-| `llama3.2:3b` | fast (~15 tok/s) | voice assistant, quick tasks |
-| `qwen3:8b` | usable (~5–10 tok/s) | the daily driver |
-| `gemma3:12b` | slower | writing, multilingual, when quality matters |
-| `nomic-embed-text` | instant | embeddings / RAG |
+*Admin Panel → Settings → Web Search*: engine `searxng`, URL
+`http://10.0.0.22:8083/search?q=<query>&format=json`.
 
-Bigger than ~14B on CPU gets impractical; that's the ceiling this VM
-targets. RAM budget: a model needs roughly its file size resident, so
-keep `AI_MEMORY_MB` comfortably above your largest model.
+## When the Tesla P40 arrives
 
-## Appendix — optional GTX 960 acceleration
+### Before you buy, check the node
 
-The GTX 960 (4 GB) on `GPU_NODE` can accelerate **small** models
-(≤3–4B fully on-GPU; Ollama splits bigger ones GPU+CPU). It's optional
-and comes with a real trade-off: **passthrough pins the VM to that node
-and removes its HA.** Only worth it if snappier small-model responses
-matter more than failover for this one service.
+- **Slot**: a free x16 slot and 27 cm of length.
+- **Power**: 250 W to spare. The card has a **CPU (EPS) 8-pin** socket, not a
+  PCIe one. The two look alike and are wired differently: plugging a PCIe cable
+  straight in can destroy the card. Use a spare EPS cable or NVIDIA's adapter.
+- **Cooling**: it has no fan and relies on a server's airflow. Buy a fan and duct
+  made for it, and run nothing on it before that is fitted.
+- **Screen**: it has no video output. If the CPU has no graphics either, check that
+  the machine boots without any.
+- **BIOS**: SVM, IOMMU and *Above 4G Decoding* on, CSM off.
 
-⚠ These steps are **GPU-node-only** (the node physically holding the
-960 — set `GPU_NODE` in `cluster.env`; the scripts enforce it):
+### Install
+
+1. In `scripts/cluster.env` set `P40_NODE` to the node that has the card and
+   `AI_PROFILE="p40"`. Check the memory plan with
+   `bash scripts/validate-repo.sh`, and copy the repo to all nodes again
+   (RUNBOOK Phase 3).
+2. **On that node only:**
+   ```bash
+   bash /root/servarr/scripts/26-prepare-gpu-passthrough.sh
+   ```
+   It checks the IOMMU, refuses if another device would be lost along with the
+   card, and asks before writing. Then move the node's guests away and reboot it.
+3. **On that node:** `bash /root/servarr/scripts/16-create-ai-vm.sh`. It resizes
+   the existing VM and attaches the card. If the VM lives on another node, it
+   prints the commands to move it.
+4. On any node: `bash /root/servarr/scripts/deploy-guest.sh ai`. This installs the
+   driver, reboots the VM once, downloads the 32 GB model and starts everything.
+
+Your accounts, chats and API keys stay.
+
+### Measure before you trust it
+
+Nobody has published numbers for this exact file on a P40. The closest is the
+original model in a larger size: [35–38 tokens/s](https://github.com/ahtx/kindi/issues/102)
+with 21.4 GB of the card in use. In the VM:
 
 ```bash
-# on GPU_NODE:
-lspci -nn | grep -i nvidia                       # e.g. 01:00.0
-bash /root/scripts/26-prepare-gpu-passthrough.sh 01:00
-# migrate its guests off, reboot GPU_NODE, verify vfio-pci, then:
-bash /root/scripts/16-create-ai-vm.sh --gpu 01:00
+nvidia-smi                                    # memory used, temperature
+docker compose logs llama | grep -i 'offloaded\|buffer size'
 ```
 
-Then bootstrap becomes two-pass (driver install → VM reboot → rerun),
-and start with the GPU overlay:
+Then ask for a long answer and read tokens per second under the reply.
+
+| You see | Do this in `ai/presets/p40.ini`, then deploy again |
+|---------|------|
+| out of memory at load | `n-cpu-moe = 4` for `local-main` |
+| still out of memory | `ctx-size = 16384` |
+| over 85 °C | stop, improve the airflow |
+| slow, jerky output | the 11.5 GB lookup table is being read from Ceph instead of RAM: raise the VM's memory in `cluster.env` |
+
+## Why it is built this way
+
+- **Driver 580, Ubuntu.** 580 is the last NVIDIA driver for both cards (support
+  ends June 2028). Debian 13 packages 550, which is too old for current inference
+  software, and NVIDIA's own Debian 13 repository starts at 590, which is too new for the cards.
+  Ubuntu 24.04 packages 580 with ready-built kernel modules. `bootstrap.sh`
+  blocks newer branches.
+- **A VM, not a container, for the GPU.** A container would need that old driver on
+  the Proxmox host, where it has [already failed to build](https://forum.proxmox.com/threads/nvidia-580-x-kernel-7-0-incompatibility-on-trixie.183421/)
+  on newer kernels. In a VM it cannot hurt the hypervisor.
+- **llama.cpp, not Ollama.** It has API keys, can force answers into a fixed JSON
+  form (docs/17 depends on that), and lets us keep the lookup table off the card.
+- **Pinned versions.** The images named `cuda12` still support these cards; the
+  CUDA 13 ones do not. Before raising `b13642` in both compose files, check that a
+  `server-cuda12-…` tag exists for the new build. Plan a newer card before 2028.
+
+## Alternative: LXC, CPU only
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+bash /root/servarr/scripts/17-create-ai-lxc.sh     # on every node
 ```
 
-`20-enable-ha.sh` detects the attached GPU and automatically skips
-HA-enrolling this VM. Software honesty: Maxwell (960) is on NVIDIA's
-final 580 driver branch / CUDA 12, and the NVIDIA driver is the one
-proprietary component in the platform (docs/12) — Nouveau has no CUDA.
-Given 4 GB VRAM, the CPU-only default is genuinely the better call for
-most people; this appendix is here only because the card exists.
+The same services installed natively, with less overhead. Use it *instead of* the
+VM; they share the IP address. It cannot use a GPU (see above), so if you plan to
+get the P40, start with the VM.
 
-## Alternative: run it as an LXC instead of a VM
+## Day to day
 
-The AI service is the one Docker workload worth running as a **native
-LXC** (`scripts/17-create-ai-lxc.sh`) instead of the Docker VM
-(`scripts/16`). Pick **one** — they share the IP `10.0.0.27` and the
-`chat.home.lan` hostname. Comparison:
+| Task | In the VM, in `~/ai` |
+|------|------|
+| Status and logs | `docker compose ps`, `docker compose logs -f llama` |
+| Update | change the versions in the repo, then `deploy-guest.sh ai` |
+| More room for models | node: `qm disk resize 207 scsi1 +50G`; VM: `sudo xfs_growfs /mnt/models` |
 
-| | Docker VM (16) | Native LXC (17) |
-|--|----------------|-----------------|
-| Overhead | full guest kernel (~0.5–1 GB) | near-zero (shares host kernel) |
-| Updates | `docker compose pull` (easy) | per-service: `ollama` self-updates, Open WebUI `pip install -U`, voice pip |
-| GPU | vfio passthrough — whole card, VM pinned | **bind-mount `/dev/nvidia*`** — card **shared** with host/other CTs, simpler |
-| Isolation | stronger (separate kernel) | weaker (shared kernel) — fine for a trusted LAN service |
-| HA (no GPU) | yes (opt-in) | yes (opt-in) |
+The VM is started again when its node boots. It is not in HA by default
+(`HA_ENROLL_AI`), and with a card attached it cannot be: if that node is down, so
+is the assistant. Cluster alerts do not depend on it.
 
-Why the LXC wins specifically for GPU: no exclusive vfio binding, so the
-960 stays available to the host (and could also help Jellyfin), and
-there's no `26-prepare-gpu-passthrough.sh` / vfio dance. The cost is
-hand-maintaining three services instead of one compose file.
+### Troubleshooting
 
-**CPU (any node), idempotent:**
-```bash
-bash /root/scripts/17-create-ai-lxc.sh          # add --ha to enroll now
-pct exec 108 -- ollama pull qwen3:8b
-```
-
-**With the GTX 960** (⚠ GPU-node-only; **do NOT** run
-`26-prepare-gpu-passthrough.sh` — that's the VM/vfio path; the LXC needs
-the host to *keep* the driver):
-```bash
-# on GPU_NODE — the script installs the host NVIDIA driver if missing:
-bash /root/scripts/17-create-ai-lxc.sh --gpu 01:00
-# → reboot the node once when it asks (loads the module), then re-run the
-#   same command; it bind-mounts the device nodes into the container.
-pct exec 108 -- nvidia-smi          # confirm the card is visible inside
-```
-
-GPU-in-LXC caveat (honest): the container's NVIDIA **userspace libraries
-must match the host driver version**. The provisioner installs Debian's
-`libnvidia-ml1`, which usually matches; if `nvidia-smi` inside the CT
-fails, Ollama simply runs **CPU-only** until the versions line up — it
-never breaks, just doesn't accelerate. `20-enable-ha.sh` detects the
-bind-mount and skips HA for the GPU case, same as the VM.
-
-Everything else — authentication, the API endpoint, the voice
-integration, the model menu — is identical to the VM; only the
-packaging differs.
-
-## Day-2
-
-**VM variant:**
-- Update: `docker compose pull && docker compose up -d` (models
-  unaffected). New models `ollama pull`, remove with `ollama rm`.
-- Loaded models: `docker exec ollama ollama ps`.
-- Model disk grows: `qm disk resize 207 scsi1 +100G` +
-  `xfs_growfs /mnt/models`.
-
-**LXC variant:**
-- Update: `pct exec 108 -- bash -c 'curl -fsSL https://ollama.com/install.sh | sh'`
-  for Ollama; `pct exec 108 -- /opt/open-webui/venv/bin/pip install -U open-webui &&
-  pct exec 108 -- systemctl restart open-webui` for the UI.
-- Loaded models: `pct exec 108 -- ollama ps`.
-- Model disk is the `/mnt/models` mountpoint — grow it in the CT's
-  *Resources* tab.
+- **`nvidia-smi` fails after the reboot**: `uname -r` must match a package in
+  `dpkg -l 'linux-modules-nvidia-580*'`. If not, `sudo apt full-upgrade` and reboot.
+- **"BAR" errors in `dmesg`**: *Above 4G Decoding* is off in the BIOS. If it is on,
+  run `qm set 207 --args '-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=65536'` on the
+  node and restart the VM.
+- **401 from port 8080**: the keys are in `~/ai/.env`; deploy again to re-apply them.

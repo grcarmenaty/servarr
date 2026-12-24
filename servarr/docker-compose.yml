@@ -1,10 +1,14 @@
 # Servarr media stack — runs inside the servarr VM (docs/08-servarr-stack.md).
+# Deployed by scripts/deploy-guest.sh, which overwrites this file in the VM:
+# change it in the repo, or put your own additions in the VM's
+# docker-compose.override.yml.
 #
-#   cp .env.example .env   # edit first
-#   docker compose up -d
+# qBittorrent is not in this file: it only runs behind the VPN
+# (docker-compose.vpn.yml) unless you say otherwise. bootstrap.sh lists the
+# files that apply in COMPOSE_FILE in .env, so plain "docker compose" is right.
 #
-# With a VPN in front of the torrent client:
-#   docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
+# Pinned tags: apps whose upgrade converts their database, which cannot be
+# undone. docs/08 § Updates says how to raise them.
 #
 # Path layout follows TRaSH-guides: one /data filesystem so imports are
 # instant hardlinks, never copies:
@@ -22,18 +26,19 @@ services:
   # ── media server ──────────────────────────────────────────────────────
   jellyfin:
     <<: *common
-    image: lscr.io/linuxserver/jellyfin:latest
+    image: lscr.io/linuxserver/jellyfin:version-12.4ubu2604
     container_name: jellyfin
     ports:
       - "8096:8096"
     volumes:
       - ${CONFIG_ROOT}/jellyfin:/config
+      - ${DATA_ROOT}/cache/jellyfin:/config/cache   # transcodes: tens of GB
       - ${DATA_ROOT}/media:/data/media
 
   # ── audiobooks & podcasts ─────────────────────────────────────────────
   audiobookshelf:
     restart: unless-stopped
-    image: ghcr.io/advplyr/audiobookshelf:latest
+    image: ghcr.io/advplyr/audiobookshelf:3.0.1
     container_name: audiobookshelf
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
@@ -49,7 +54,7 @@ services:
   # ── ebooks, comics & manga ────────────────────────────────────────────
   kavita:
     <<: *common
-    image: jvmilazz0/kavita:latest
+    image: jvmilazz0/kavita:0.9.2
     container_name: kavita
     ports:
       - "5000:5000"
@@ -59,16 +64,18 @@ services:
       - ${DATA_ROOT}/media/comics:/comics
 
   # ── request management (users ask for movies/shows here) ─────────────
-  jellyseerr:
-    <<: *common
-    image: fallenbagel/jellyseerr:latest
-    container_name: jellyseerr
+  seerr: # the successor of Jellyseerr and Overseerr
+    restart: unless-stopped
+    image: ghcr.io/seerr-team/seerr:v3.5.2
+    container_name: seerr
+    init: true
+    # runs as uid 1000 whatever PUID says; bootstrap.sh makes the folder for it
     environment:
       TZ: ${TZ:-Etc/UTC}
     ports:
       - "5055:5055"
     volumes:
-      - ${CONFIG_ROOT}/jellyseerr:/app/config
+      - ${CONFIG_ROOT}/seerr:/app/config
 
   # ── the *arrs ─────────────────────────────────────────────────────────
   sonarr: # TV
@@ -125,25 +132,13 @@ services:
     restart: unless-stopped
     image: mrcas/kapowarr:latest
     container_name: kapowarr
-    environment:
-      TZ: ${TZ:-Etc/UTC}
+    environment: *common-env
     ports:
       - "5656:5656"
     volumes:
       - ${CONFIG_ROOT}/kapowarr:/app/db
       - ${DATA_ROOT}/torrents/comics:/app/temp_downloads
       - ${DATA_ROOT}/media/comics:/comics-1
-
-  # whisparr: # the adult-content *arr — uncomment if that's your thing
-  #   <<: *common
-  #   image: ghcr.io/hotio/whisparr:latest
-  #   container_name: whisparr
-  #   ports:
-  #     - "6969:6969"
-  #   volumes:
-  #     - ${CONFIG_ROOT}/whisparr:/config
-  #     - ${DATA_ROOT}:/data
-  # (there is NO readarr: it was retired upstream in 2025 — see docs/08)
 
   bazarr: # subtitles
     <<: *common
@@ -155,46 +150,32 @@ services:
       - ${CONFIG_ROOT}/bazarr:/config
       - ${DATA_ROOT}/media:/data/media
 
-  # ── download client ───────────────────────────────────────────────────
-  # This image runs qbittorrent-nox — the headless daemon. No X/desktop
-  # inside; the web UI on :8080 IS the interface. Verify anytime with:
-  #   docker exec qbittorrent ps aux | grep qbittorrent-nox
-  qbittorrent:
-    <<: *common
-    image: lscr.io/linuxserver/qbittorrent:latest
-    container_name: qbittorrent
-    environment:
-      <<: *common-env
-      WEBUI_PORT: "8080"
-    ports:
-      - "8080:8080"
-      - "6881:6881"
-      - "6881:6881/udp"
-    volumes:
-      - ${CONFIG_ROOT}/qbittorrent:/config
-      - ${DATA_ROOT}/torrents:/data/torrents
-
   # ── ErsatzTV: your own live "TV channels" from the Jellyfin library ────
+  # "legacy" is the name upstream gave this image; the older ersatztv/ersatztv
+  # one stopped at v26.3.0.
   ersatztv:
     restart: unless-stopped
-    image: ghcr.io/ersatztv/ersatztv:latest
+    image: ghcr.io/ersatztv/legacy:v26.17.0
     container_name: ersatztv
     environment:
       TZ: ${TZ:-Etc/UTC}
     ports:
       - "8409:8409"
     volumes:
-      - ${CONFIG_ROOT}/ersatztv:/root/.local/share/ersatztv
+      - ${CONFIG_ROOT}/ersatztv:/config
+      - ${DATA_ROOT}/cache/ersatztv:/transcode
       - ${DATA_ROOT}/media:/data/media:ro
 
   # ── RomM: retro-game ROM library manager ────────────────────────────────
   romm:
     restart: unless-stopped
-    image: rommapp/romm:latest
+    image: rommapp/romm:5.5.2
     container_name: romm
     depends_on:
-      - romm-db
-      - romm-redis
+      romm-db:
+        condition: service_healthy
+      romm-redis:
+        condition: service_started
     environment:
       TZ: ${TZ:-Etc/UTC}
       DB_HOST: romm-db
@@ -207,14 +188,14 @@ services:
     ports:
       - "8095:8080"
     volumes:
-      - ${CONFIG_ROOT}/romm/resources:/romm/resources
+      - ${DATA_ROOT}/cache/romm:/romm/resources   # box art; a rescan fetches it again
       - ${CONFIG_ROOT}/romm/config:/romm/config
       - ${CONFIG_ROOT}/romm/assets:/romm/assets
-      - ${DATA_ROOT}/media/roms:/romm/library
+      - ${DATA_ROOT}/media/roms:/romm/library/roms   # one sub-folder per platform
 
   romm-db:
     restart: unless-stopped
-    image: mariadb:11
+    image: mariadb:11.8
     container_name: romm-db
     environment:
       MYSQL_ROOT_PASSWORD: ${ROMM_DB_PASSWORD}
@@ -223,41 +204,16 @@ services:
       MYSQL_PASSWORD: ${ROMM_DB_PASSWORD}
     volumes:
       - ${CONFIG_ROOT}/romm-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
 
   romm-redis:
     restart: unless-stopped
     image: valkey/valkey:8-alpine
     container_name: romm-redis
-
-  # ── optional companions (uncomment after first-run: both need API keys
-  #    from the *arrs' Settings → General; put them in .env) ──────────────
-  # unpackerr: # auto-extracts rar'd downloads so imports never stall
-  #   restart: unless-stopped
-  #   image: golift/unpackerr:latest
-  #   container_name: unpackerr
-  #   user: "${PUID:-1000}:${PGID:-1000}"
-  #   environment:
-  #     TZ: ${TZ:-Etc/UTC}
-  #     UN_SONARR_0_URL: http://sonarr:8989
-  #     UN_SONARR_0_API_KEY: ${SONARR_API_KEY}
-  #     UN_RADARR_0_URL: http://radarr:7878
-  #     UN_RADARR_0_API_KEY: ${RADARR_API_KEY}
-  #     UN_LIDARR_0_URL: http://lidarr:8686
-  #     UN_LIDARR_0_API_KEY: ${LIDARR_API_KEY}
-  #   volumes:
-  #     - ${DATA_ROOT}/torrents:/data/torrents
-  #
-  # recyclarr: # syncs TRaSH-guides quality profiles into sonarr/radarr
-  #   restart: unless-stopped
-  #   image: ghcr.io/recyclarr/recyclarr:latest
-  #   container_name: recyclarr
-  #   user: "${PUID:-1000}:${PGID:-1000}"
-  #   environment:
-  #     TZ: ${TZ:-Etc/UTC}
-  #   volumes:
-  #     - ${CONFIG_ROOT}/recyclarr:/config
-  #   # then: docker exec recyclarr recyclarr config create, edit
-  #   # /config/recyclarr.yml with the sonarr/radarr URLs + API keys
 
   # ── Usenet download client (complements qBittorrent) ──────────────────
   # NZBGet downloads from Usenet (NZB files), not P2P — so it does NOT go
@@ -283,3 +239,44 @@ services:
       TZ: ${TZ:-Etc/UTC}
     ports:
       - "8191:8191"
+
+  # ── optional: name them in COMPOSE_PROFILES in .env (docs/08) ──────────
+  unpackerr: # extracts rar'd torrents so imports never stall
+    profiles: [unpackerr]
+    restart: unless-stopped
+    image: golift/unpackerr:1
+    container_name: unpackerr
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      UN_SONARR_0_URL: http://sonarr:8989
+      UN_SONARR_0_API_KEY: ${SONARR_API_KEY:-}
+      UN_RADARR_0_URL: http://radarr:7878
+      UN_RADARR_0_API_KEY: ${RADARR_API_KEY:-}
+      UN_LIDARR_0_URL: http://lidarr:8686
+      UN_LIDARR_0_API_KEY: ${LIDARR_API_KEY:-}
+    volumes:
+      - ${DATA_ROOT}/torrents:/data/torrents
+
+  recyclarr: # syncs TRaSH-guides quality profiles into sonarr/radarr
+    profiles: [recyclarr]
+    restart: unless-stopped
+    image: ghcr.io/recyclarr/recyclarr:9   # there is no :latest
+    container_name: recyclarr
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      RECYCLARR_API_KEY: ${RECYCLARR_API_KEY:-}   # its own server; made by bootstrap.sh
+    volumes:
+      - ${CONFIG_ROOT}/recyclarr:/config
+
+  whisparr: # the adult-content *arr
+    <<: *common
+    profiles: [whisparr]
+    image: ghcr.io/hotio/whisparr:v3
+    container_name: whisparr
+    ports:
+      - "6969:6969"
+    volumes:
+      - ${CONFIG_ROOT}/whisparr:/config
+      - ${DATA_ROOT}:/data

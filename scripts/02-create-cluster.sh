@@ -31,9 +31,27 @@ preflight() {
 
 # corosync link args for the node at index $1: link0 = LAN, link1 = mesh
 link_args() {
-    local i="$1" args=(--link0 "${NODE_IPS[$i]}")
-    [[ "${#CEPH_IPS[@]}" -gt 0 ]] && args+=(--link1 "${CEPH_IPS[$i]}")
+    local i="$1" args
+    args=(--link0 "${NODE_IPS[$i]}")
+    if [[ "${#CEPH_IPS[@]}" -gt 0 ]]; then args+=(--link1 "${CEPH_IPS[$i]}"); fi
     echo "${args[@]}"
+}
+
+# /etc/pve is read-only until corosync has quorum, a few seconds after create.
+wait_quorum() {
+    for _ in $(seq 60); do
+        if grep -q '^Quorate:.*Yes' <<<"$(pvecm status 2>/dev/null)"; then return; fi
+        sleep 1
+    done
+    die "no quorum after 60 s — see: journalctl -u corosync -u pve-cluster"
+}
+
+# Live migration over the 10 GbE mesh. Needs a mesh: without one Proxmox
+# already uses the LAN, and naming a missing network breaks every migration.
+pin_migration() {
+    if [[ "${#CEPH_IPS[@]}" -eq 0 ]] || grep -q '^migration:' /etc/pve/datacenter.cfg 2>/dev/null; then return; fi
+    pvesh set /cluster/options --migration "type=secure,network=${CEPH_NETWORK}"
+    log "live migration pinned to ${CEPH_NETWORK} (datacenter.cfg)"
 }
 
 case "$MODE" in
@@ -41,16 +59,14 @@ create)
     [[ "$(hostname)" == "${NODE_NAMES[0]}" ]] \
         || die "'create' should run on ${NODE_NAMES[0]} (this is $(hostname))"
     if pvecm status >/dev/null 2>&1; then
-        log "cluster already exists:"; pvecm status; exit 0
+        log "cluster already exists:"; pvecm status; wait_quorum; pin_migration; exit 0
     fi
     preflight
-    log "Creating cluster '${CLUSTER_NAME}' (corosync link0=LAN, link1=mesh)"
+    log "Creating cluster '${CLUSTER_NAME}' (corosync links: $(link_args 0))"
     # shellcheck disable=SC2046
     pvecm create "${CLUSTER_NAME}" $(link_args 0)
-    if ! grep -q '^migration:' /etc/pve/datacenter.cfg 2>/dev/null; then
-        echo "migration: secure,network=${CEPH_NETWORK}" >> /etc/pve/datacenter.cfg
-        log "live migration pinned to ${CEPH_NETWORK} (datacenter.cfg)"
-    fi
+    wait_quorum
+    pin_migration
     pvecm status
     echo
     log "Now run 'bash 02-create-cluster.sh join' on the other nodes, one at a time."
@@ -70,6 +86,7 @@ join)
     log "Joining cluster via ${FIRST_IP} (you'll be asked for its root password)"
     # shellcheck disable=SC2046
     pvecm add "${FIRST_IP}" $(link_args "$IDX")
+    wait_quorum
     pvecm status
     ;;
 *)

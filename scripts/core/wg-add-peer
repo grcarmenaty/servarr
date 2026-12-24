@@ -9,11 +9,13 @@
 set -euo pipefail
 
 NAME="${1:-}"
-[[ -n "$NAME" ]] || { echo "usage: wg-add-peer <device-name>"; exit 1; }
+[[ "$NAME" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "usage: wg-add-peer <device-name>  (letters, digits, - and _)"; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "run as root"; exit 1; }
 
 source /etc/wireguard/params   # WG_NET, WG_ENDPOINT, CLIENT_DNS, LAN_NET
 CLIENT_DIR=/root/wg-clients
+[[ -n "$WG_ENDPOINT" ]] || { echo "WG_ENDPOINT is not set: put it in cluster.local.env and re-run 11-create-core-lxcs.sh wireguard"; exit 1; }
+wg show wg0 >/dev/null || { echo "WireGuard is not running: journalctl -u wg-quick@wg0"; exit 1; }
 mkdir -p "$CLIENT_DIR"
 [[ ! -f "${CLIENT_DIR}/${NAME}.conf" ]] || { echo "client '${NAME}' already exists"; exit 1; }
 
@@ -35,8 +37,6 @@ PublicKey = ${PUB}
 PresharedKey = ${PSK}
 AllowedIPs = ${CLIENT_IP}/32
 EOF
-
-[[ -n "${WG_ENDPOINT}" ]] || WG_ENDPOINT="CHANGE-ME.example.com:51820"
 
 cat > "${CLIENT_DIR}/${NAME}.conf" <<EOF
 [Interface]

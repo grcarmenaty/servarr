@@ -14,16 +14,14 @@ FAIL=0
 section "Node: $(hostname) — $(pveversion)"
 
 section "Time sync"
-if chronyc tracking 2>/dev/null | grep -E 'System time|Leap status'; then :; else
-    warn "chrony not responding"; FAIL=1
-fi
+TRACK="$(chronyc tracking 2>/dev/null || true)"
+grep -E 'System time|Leap status' <<<"$TRACK" || true
+if ! grep -q 'Leap status.*Normal' <<<"$TRACK"; then warn "clock not synchronised"; FAIL=1; fi
 
 section "Proxmox cluster quorum"
-if pvecm status 2>/dev/null | grep -E 'Nodes:|Quorate:'; then
-    pvecm status | grep -q 'Quorate:.*Yes' || { warn "cluster NOT quorate"; FAIL=1; }
-else
-    warn "no cluster configured on this node"; FAIL=1
-fi
+PVECM="$(pvecm status 2>/dev/null || true)"
+grep -E '^(Nodes|Quorate):' <<<"$PVECM" || true
+if ! grep -q '^Quorate:.*Yes' <<<"$PVECM"; then warn "cluster NOT quorate (or not created)"; FAIL=1; fi
 
 section "Node reachability"
 for i in "${!NODE_NAMES[@]}"; do
@@ -41,16 +39,38 @@ for i in "${!NODE_NAMES[@]}"; do
     fi
 done
 
-if [[ -f /etc/pve/ceph.conf ]]; then
+# Without enough monitors every ceph command hangs for five minutes.
+if [[ -f /etc/pve/ceph.conf ]] && ! timeout -k 5 20 ceph -s >/dev/null 2>&1; then
+    section "Ceph status"
+    warn "Ceph does not answer: no monitor quorum, or this node cannot reach the mesh (docs/07)"; FAIL=1
+elif [[ -f /etc/pve/ceph.conf ]]; then
     section "Ceph status"
     ceph -s || FAIL=1
-    ceph health | grep -q HEALTH_OK || { warn "Ceph not HEALTH_OK — see 'ceph health detail'"; FAIL=1; }
+    grep -q HEALTH_OK <<<"$(ceph health 2>/dev/null)" || { warn "Ceph not HEALTH_OK — see 'ceph health detail'"; FAIL=1; }
 
     section "Ceph capacity"
-    ceph df | head -n 8
+    ceph df | sed -n '1,8p' || FAIL=1
+    # Above 55% raw, one dead 3 TB disk no longer fits on its own host (docs/05).
+    # With separate SSD and HDD pools the fuller of the two counts.
+    SPLIT=""; if [[ "$MEDIA_POOL" != "$VM_POOL" ]]; then SPLIT=1; fi
+    USED="$(ceph df -f json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+all = [d["stats"]] + (list(d.get("stats_by_class", {}).values()) if sys.argv[1] else [])
+print(max(round(100 * s["total_used_raw_bytes"] / (s["total_bytes"] or 1)) for s in all))' "$SPLIT" 2>/dev/null || true)"
+    echo "  raw used: ${USED:-?}% (limit 55%)"
+    if [[ -z "$USED" ]]; then warn "cannot read the Ceph usage"; FAIL=1
+    elif (( USED > 55 )); then warn "over 55% raw: free space or add disks before one fails (docs/05)"; FAIL=1; fi
 
     section "OSD tree"
-    ceph osd tree
+    ceph osd tree || FAIL=1
+    if [[ "${OSD_ENCRYPT:-no}" == yes ]]; then
+        PLAIN="$(ceph-volume lvm list --format json 2>/dev/null | python3 -c '
+import json, sys
+print(" ".join(i for i, lvs in json.load(sys.stdin).items()
+               if any(l["type"] == "block" and l["tags"].get("ceph.encrypted") != "1" for l in lvs)))' 2>/dev/null || true)"
+        if [[ -n "$PLAIN" ]]; then warn "OSD ${PLAIN} on this node is NOT encrypted (docs/07, replacing a disk)"; FAIL=1; fi
+    fi
 else
     section "Ceph"
     echo "  not configured on this node yet"
@@ -59,6 +79,8 @@ fi
 section "Local resources"
 free -h | sed -n '1,2p'
 df -h / | sed -n '1,2p'
+ROOT_USED="$(df --output=pcent / | tail -n1 | tr -dc 0-9)"
+if (( ROOT_USED >= 90 )); then warn "root disk ${ROOT_USED}% full"; FAIL=1; fi
 
 echo
 if [[ $FAIL -eq 0 ]]; then

@@ -1,16 +1,16 @@
 # 02 — Network Plan
 
-Three networks, three jobs:
+Two networks:
 
 | Network | Interface | Carries |
 |---------|-----------|---------|
 | LAN 10.0.0.0/24 | 1 GbE → `vmbr0` | web UI, SSH, VM/container traffic, internet, corosync link0 |
-| Ceph mesh 10.10.10.0/24 | 2× 10 GbE, direct cables | Ceph public+replication, live migration, corosync link1 |
-| (no third network) | — | — |
+| Ceph mesh 10.10.10.0/24 | 2× 10 GbE, direct cables | all Ceph traffic, live migration, corosync link1 |
 
-Decide all addressing **before** installing anything; changing IPs after
-the cluster and Ceph exist is painful. Record your real values in
-`scripts/cluster.env`.
+Decide all addresses **before** installing anything; changing them after
+the cluster and Ceph exist is painful. Put your real values in
+`scripts/cluster.env` (`NODE_IPS`, `LAN_CIDR`, `LAN_GATEWAY`, `CEPH_IPS`,
+`CEPH_NETWORK`). The scripts read everything from there.
 
 ## Address plan
 
@@ -42,69 +42,138 @@ goes to the next node, port Y to the previous one** (wrap around):
 node2 Y ←──┘└──→ node3 X   …i.e.:  node1:X→node2:Y,  node2:X→node3:Y,  node3:X→node1:Y
 ```
 
-### Routed setup (simple)
+### Step 1: find the port names
 
-Both 10 GbE ports get the node's *same* mesh address, plus a host route
-per peer out of the right port. Example for **node1** (ports `enp1s0f0` =
-X → node2, `enp1s0f1` = Y → node3):
-
-```
-auto enp1s0f0
-iface enp1s0f0 inet static
-    address 10.10.10.11/24
-    mtu 9000
-    up ip route add 10.10.10.12/32 dev enp1s0f0
-    down ip route del 10.10.10.12/32
-
-auto enp1s0f1
-iface enp1s0f1 inet static
-    address 10.10.10.11/24
-    mtu 9000
-    up ip route add 10.10.10.13/32 dev enp1s0f1
-    down ip route del 10.10.10.13/32
-```
-
-`scripts/00-ceph-mesh-network.sh <portX> <portY>` generates and applies
-exactly this for whichever node it runs on, using the IPs from
-`cluster.env`. Find your port names with:
+The installer leaves unused ports switched off, and a port that is off
+reports no link and no speed, cable or not. This command switches every
+port on and lists them. Run it on all three nodes, then once more on each
+(a link needs both ends up):
 
 ```bash
-ip -br link                       # all interfaces
-ethtool enp1s0f0 | grep Speed     # confirm which are the 10G ports
+bash /root/servarr/scripts/00-ceph-mesh-network.sh ports
 ```
 
-Notes:
+Ports with `10000` Mb/s are the mesh ports. To tell X from Y, unplug one
+cable and run it again.
 
-- **MTU 9000** is safe here — the links are point-to-point and the
-  script sets both ends identically. It's a real throughput win for
-  Ceph.
-- Limitation of the simple routed variant: if one cable/NIC port dies,
-  traffic does **not** reroute through the third node — that pair just
-  loses its 10G path (Ceph stays up but degraded; corosync falls back to
-  link0 on the LAN). The fancier FRR/OpenFabric "routed with fallback"
-  variant from the Proxmox wiki fixes this; start simple, upgrade later
-  if you ever care.
+### Step 2: the routed mesh
+
+```bash
+bash /root/servarr/scripts/00-ceph-mesh-network.sh <port X> <port Y>
+```
+
+Run it on every node. It shows the change to `/etc/network/interfaces`,
+asks, keeps a backup of the old file, and applies the change. If you mixed
+up X and Y, run it again with the ports the other way round.
+
+Both ports get the node's *same* mesh address, plus a host route per peer
+out of the right port. The result on **node1**, with X = `nic1` and
+Y = `nic2`:
+
+```
+auto nic1
+iface nic1 inet static
+    address 10.10.10.11/24
+    mtu 9000
+    up ip route replace 10.10.10.12/32 dev nic1
+    down ip route del 10.10.10.12/32 dev nic1 || true
+
+auto nic2
+iface nic2 inet static
+    address 10.10.10.11/24
+    mtu 9000
+    up ip route replace 10.10.10.13/32 dev nic2
+    down ip route del 10.10.10.13/32 dev nic2 || true
+```
+
+MTU 9000 (jumbo frames) is safe here: each link is a direct cable and the
+script sets both ends the same.
+
+### What a dead cable does
+
+With this simple routed mesh, **one dead cable freezes the guests**.
+Suppose the cable between node1 and node2 fails. Traffic does not go around
+through node3. Every piece of data has a copy on both node1 and node2, so
+their disks can no longer confirm writes to each other. But both still talk
+to node3, and Ceph only declares a disk down when two *other* hosts report
+it, so nothing is marked down. Writes simply hang. The Proxmox cluster
+itself stays up, because corosync falls back to the LAN.
+
+Until the cable is replaced: **shut down one of the two nodes at its ends**
+(`poweroff`, not reboot). Ceph then has a clear situation, two complete
+nodes, and I/O resumes. HA restarts that node's guests on the others.
+
+### Step 3 (recommended): a mesh that survives a dead cable
+
+Proxmox VE 9 can run a routing protocol (OpenFabric) over the same three
+cables. A dead cable is then detected and its traffic goes through the third
+node. The addresses stay the same, so nothing else in these docs changes.
+
+**When:** after the cluster is formed (docs/04) and **before Ceph**
+(docs/05). The mesh is down for about a minute while you switch. If Ceph is
+already running, shut down all guests and run `ceph osd set noout` first,
+and `ceph osd unset noout` afterwards.
+
+```bash
+# 1. On every node: the routing software (often already there)
+apt update && apt install -y frr frr-pythontools
+
+# 2. On node1: describe the fabric. Nothing changes yet.
+#    Use each node's own port names, in any order.
+pvesh create /cluster/sdn/fabrics/fabric --id ceph --protocol openfabric \
+  --ip_prefix 10.10.10.0/24 --hello_interval 1 --csnp_interval 2
+pvesh create /cluster/sdn/fabrics/node/ceph --node_id node1 --protocol openfabric \
+  --ip 10.10.10.11 --interfaces name=nic1 --interfaces name=nic2
+pvesh create /cluster/sdn/fabrics/node/ceph --node_id node2 --protocol openfabric \
+  --ip 10.10.10.12 --interfaces name=nic1 --interfaces name=nic2
+pvesh create /cluster/sdn/fabrics/node/ceph --node_id node3 --protocol openfabric \
+  --ip 10.10.10.13 --interfaces name=nic1 --interfaces name=nic2
+
+# 3. On every node: take the fixed addresses off the ports
+bash /root/servarr/scripts/00-ceph-mesh-network.sh <port X> <port Y> --fabric
+
+# 4. On node1: apply. Routes appear within about a minute.
+pvesh set /cluster/sdn
+```
+
+Check on each node:
+
+```bash
+vtysh -c "show openfabric neighbor"     # both other nodes, state Up
+ip route | grep openfabric              # one route per peer
+```
+
+Then test it: unplug one mesh cable. Both peers must still answer a ping
+within about 15 seconds, and the route to one of them now uses the other
+port. The same steps exist in the GUI: *Datacenter → SDN → Fabrics*
+([Proxmox wiki](https://pve.proxmox.com/wiki/Full_Mesh_Network_for_Ceph_Server)).
+
+How far this was tested: all commands above, and a cable loss with both
+variants, on three containers running the PVE 9.3 packages with virtual
+cables and a small Ceph cluster. The simple mesh hung as described; the
+fabric recovered after about 9 seconds. It was not tested on real 10 GbE
+cards.
 
 ### Alternative: you own a 10G switch
 
 Skip the mesh: connect one 10G port per node to the switch, give it the
 10.10.10.x/24 address directly, done (optionally LACP-bond both ports).
-Everything else in these docs is identical — same subnet, same scripts
-except `00-ceph-mesh-network.sh` (write the plain static stanza instead).
+Everything else is identical — same subnet, same scripts except
+`00-ceph-mesh-network.sh` (write one plain static stanza instead).
 
 ## vmbr0 — the 1 GbE LAN bridge
 
 The installer creates this from the NIC you select during install (pick
-the **1 GbE**, not a 10G port):
+the **1 GbE**, not a 10G port). Port names differ per machine:
 
 ```
-iface enp3s0 inet manual
+iface nic0 inet manual
 
 auto vmbr0
 iface vmbr0 inet static
     address 10.0.0.11/24
     gateway 10.0.0.254
-    bridge-ports enp3s0
+    bridge-ports nic0
     bridge-stp off
     bridge-fd 0
 ```
@@ -118,17 +187,17 @@ now.)
 
 - **Corosync**: link0 = LAN, link1 = mesh (configured by
   `scripts/02-create-cluster.sh`). Two independent heartbeat paths means
-  a flooded or failed link never costs you quorum.
+  one flooded or failed network does not cost you quorum.
 - **Ceph public network** = 10.10.10.0/24 (set at `pveceph init`). With
   only 3 nodes there's no benefit splitting a separate cluster network.
 - **Live migration** over the mesh: `02-create-cluster.sh` sets
   `migration: secure,network=10.10.10.0/24` in
-  `/etc/pve/datacenter.cfg` — 10× faster VM moves than over the LAN.
+  `/etc/pve/datacenter.cfg`, so VM moves do not fill the LAN.
 
 ## /etc/hosts — on every node
 
-Corosync and Ceph resolve peer names constantly; don't depend on
-external DNS. `01-post-install.sh` writes this from `cluster.env`:
+The nodes must find each other without DNS (the DNS servers are guests of
+this cluster). `01-post-install.sh` writes this from `cluster.env`:
 
 ```
 127.0.0.1 localhost
@@ -150,8 +219,9 @@ ping -c2 10.10.10.11 && ping -c2 10.10.10.12 && ping -c2 10.10.10.13
 ping -c2 -M do -s 8972 10.10.10.12 && ping -c2 -M do -s 8972 10.10.10.13
 # names resolve locally
 getent hosts node1 node2 node3
-# raw 10G throughput (optional): iperf3 -s on one node, then
-iperf3 -c 10.10.10.12    # expect ~9.4 Gbit/s
+# raw 10G throughput (optional; apt install iperf3): iperf3 -s on one node, then
+iperf3 -c 10.10.10.12    # over 9 Gbit/s
 ```
 
-All green on all three nodes → `docs/04-cluster.md`.
+Pinging a node's own address always works; what counts are the other two.
+All good on all three nodes → `docs/04-cluster.md`.
