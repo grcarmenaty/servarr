@@ -236,6 +236,7 @@ class Case(unittest.TestCase):
         text = self.run_cmd(aiops.cmd_report)
         self.assertIn("start-guest:101", text)
         self.assertIn("nothing has been run", text)
+        self.assertIn("it has not done anything", text)      # a real model once wrote "I have started it"
         self.assertEqual({m for m, *_ in self.pve.seen}, {"GET"})
         sent = json.loads(self.llm.seen[0][2])
         self.assertEqual(sent["response_format"]["json_schema"]["schema"]["properties"]["proposals"]["items"],

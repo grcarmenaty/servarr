@@ -42,9 +42,10 @@ log "Creating the data directories"
 own() { local id="$1"; shift; install -d -o "$id" -g "$id" "$@"; }
 own 0 "$CONFIG" "$CONFIG/element"
 own 977 "$CONFIG/searxng"
-own 33 "$DATA/nextcloud" "$DATA/nextcloud/html" "$DATA/nextcloud/data" \
+own 33 "$DATA/nextcloud" "$DATA/nextcloud/html" \
     "$CONFIG/firefly" "$CONFIG/firefly/upload" \
     "$CONFIG/firefly-importer" "$CONFIG/firefly-importer/keys" "$CONFIG/firefly-importer/import"
+own 33 -m 770 "$DATA/nextcloud/data"    # the mode Nextcloud wants; 755 is the default here
 own 1000 "$DATA/paperless" "$DATA/paperless/media" "$DATA/paperless/export" "$DATA/paperless/consume" \
     "$CONFIG/paperless" "$CONFIG/paperless/data"
 

@@ -96,10 +96,36 @@ downloaded and every app prepares its database.
 
 Settings are in `.env`, in `~/cloud-data` and `~/cloud-app`. After a change run
 `docker compose up -d` there. Do not edit `docker-compose.yml` in the VM: the next
-deploy overwrites it. Two things not to change after the first start:
+deploy overwrites it. Do not change these after the first start:
 
-- `POSTGRES_PASSWORD`. Nextcloud keeps its own copy in `config.php`.
 - `DOMAIN`, if you use the family chat. A Matrix server cannot change its name.
+- `BOOKSTACK_DB_PASSWORD` and `POSTGRES_SUPERUSER_PASSWORD`: the databases keep the
+  first one.
+- the keys (`*_KEY`, `*_SECRET`, `*_PEPPER`) that bootstrap generated. Some apps
+  encrypt data with them.
+
+The other database passwords can be changed: edit `~/cloud-data/.env`, then deploy
+cloud-data, cloud1 and cloud2 again.
+
+### If the first install of Nextcloud was interrupted
+
+A power cut or a database failure in those first minutes leaves half an
+installation, which Nextcloud does not repair:
+`http://10.0.0.23:8080/status.php` keeps saying `"installed":false`, and the deploy
+of cloud1 ends with "nextcloud is unhealthy" after about 20 minutes. Start over.
+**Only do this when Nextcloud has never worked: it deletes its database.**
+
+```bash
+# on cloud1
+cd ~/cloud-app && docker compose down
+# on cloud-data
+cd ~/cloud-data
+sudo rm -f /mnt/clouddata/nextcloud/html/{version.php,config/config.php}
+docker compose exec db dropdb -U postgres --force nextcloud
+bash init-dbs.sh
+# on a node
+bash deploy-guest.sh cloud1
+```
 
 ## Storage, backup, access
 
@@ -190,7 +216,8 @@ systemctl list-timers bank-import      # next run
 ```
 
 Your consent at the bank expires, usually after 90 to 180 days. The run then fails
-with an error in that journal until you approve again in the importer. Set a
+with an error in that journal until you approve again in the importer and replace
+the saved configuration. Set a
 reminder in your calendar. Banks also limit how often you may ask per day; once is
 fine.
 

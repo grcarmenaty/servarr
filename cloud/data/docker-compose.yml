@@ -349,6 +349,8 @@ services:
       FIREFLY_III_ACCESS_TOKEN: ${FIREFLY_ACCESS_TOKEN}
       ENABLE_BANKING_APP_ID: ${ENABLE_BANKING_APP_ID}
       ENABLE_BANKING_PRIVATE_KEY: /keys/enablebanking.pem    # a path is accepted here
+      ENABLE_BANKING_IMPORT_IP_HEADER: ${ENABLE_BANKING_IMPORT_IP_HEADER}
+      ENABLE_BANKING_IMPORT_IP: autodetect    # only used with the line above
       NORDIGEN_ID: ${NORDIGEN_ID}
       NORDIGEN_KEY: ${NORDIGEN_KEY}
       RESPOND_TO_GOCARDLESS_LIMIT: wait

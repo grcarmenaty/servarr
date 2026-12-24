@@ -17,9 +17,10 @@ answer="$(env_get AUTO_IMPORT_SECRET | tr -d '\n' | curl -sS --max-time 3000 -w 
     -H 'Accept: application/json' --data-urlencode directory=/import --data-urlencode secret@- "${URL}/autoimport")"
 
 # The importer answers "200, seems to have worked" even when a bank refused, so
-# read its log as well. Duplicates are normal: every run overlaps the last one.
+# read its log as well. Normal, although logged as errors: duplicates, because
+# every run overlaps the last one, and an account without new transactions.
 errors="$(docker logs --since "$start" firefly-importer 2>&1 | grep -F '.ERROR:' \
-    | grep -vE 'Duplicate of transaction|Exit code is' | cut -c1-400 || true)"
+    | grep -vE 'Duplicate of transaction|Exit code is|Zero transactions!|No transactions in array' | cut -c1-400 || true)"
 if [[ "$answer" != *$'\n'"HTTP 200" || "$answer" == *'"error"'* || -n "$errors" ]]; then
     echo "The bank import failed: $(tail -1 <<<"$answer")" >&2
     echo "$errors" >&2

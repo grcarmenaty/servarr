@@ -58,6 +58,7 @@ C=/mnt/clouddata/config
 check "Firefly can store uploads" owner $C/firefly/upload 33
 check "Paperless can write" owner /mnt/clouddata/paperless/media 1000
 check "Nextcloud can write" owner /mnt/clouddata/nextcloud/data 33
+check "other users of the VM cannot read Nextcloud's files" test "$(stat -c %a /mnt/clouddata/nextcloud/data)" = 770
 check "SearXNG keeps html and adds json" bash -c "grep -A3 formats: $C/searxng/settings.yml | grep -q html && grep -q json $C/searxng/settings.yml"
 check "Element uses https" grep -q '"https://matrix.example.net"' $C/element/config.json
 check "NFS goes to the two servers of this network" grep -qE '192\.168\.7\.23\(.*192\.168\.7\.24\(' /etc/exports.d/nextcloud.exports
@@ -110,6 +111,8 @@ check "it posts the secret in the body" grep -qx "directory=%2Fimport&secret=$(v
 check "and not in the address" bash -c '! head -1 /tmp/post | grep -q secret'
 echo 'x production.ERROR: Duplicate of transaction #2.' > /tmp/importer.log
 check "duplicates are not an error" bash bank-import.sh
+printf 'x production.ERROR: %s\n' '[a] Zero transactions!' 'No transactions in array, there is nothing to import.' > /tmp/importer.log
+check "an account without new transactions is not an error" bash bank-import.sh
 echo 'x production.ERROR: consent expired' >> /tmp/importer.log
 refute "a bank that refuses makes it fail, although the answer is 200" bash bank-import.sh
 check "and the reason is shown" said 'consent expired'
@@ -119,6 +122,19 @@ refute "a server error makes it fail" bash bank-import.sh
 check "and the reason is shown" said 'Cannot connect to Firefly'
 echo '200, "{\"error\":\"No files found.\"}"' > /tmp/answer
 refute "an error with status 200 makes it fail too" bash bank-import.sh
+
+echo "- Taiga"
+mkdir -p /opt/taiga-docker/.git    # as if cloned
+printf '%s\n' 'TAIGA_DOMAIN=localhost:9000' 'SECRET_KEY="taiga-secret-key"  # change it' 'POSTGRES_PASSWORD=taiga' 'EMAIL_DEFAULT_FROM=changeme@example.com' > /opt/taiga-docker/.env
+tval() { sed -n "s/^$1=//p" /opt/taiga-docker/.env; }
+check "setup-taiga.sh runs" bash setup-taiga.sh
+refute "no default secret is left" grep -qE 'taiga-secret-key|PASSWORD=taiga$' /opt/taiga-docker/.env
+O=/opt/taiga-docker/docker-compose.override.yml
+check "the admin login works over http" bash -c "grep -A4 'taiga-back:' $O | grep -q 'SESSION_COOKIE_SECURE: \"False\", CSRF_COOKIE_SECURE: \"False\"'"
+key="$(tval SECRET_KEY)"; sed -i 's/^EMAIL_DEFAULT_FROM=.*/EMAIL_DEFAULT_FROM=me@mail.example/' /opt/taiga-docker/.env
+sed -i 's/^DOMAIN=.*/DOMAIN=other.net/' .env
+check "it runs again after a change of DOMAIN" bash setup-taiga.sh
+check "the domain changes, secrets and mail settings stay" test "$(tval TAIGA_DOMAIN) $(tval SECRET_KEY) $(tval EMAIL_DEFAULT_FROM)" = "taiga.other.net $key me@mail.example"
 
 echo "- cloud1 and cloud2"
 mkdir -p /mnt/nextcloud/html /mnt/nextcloud/data
@@ -134,6 +150,14 @@ sed -i 's/CLOUDDATA_IP=.*/CLOUDDATA_IP=192.168.7.50/; s/=aaa/=new/' site.env
 check "re-run succeeds" bash bootstrap.sh
 check "a changed address replaces the mount" test "$(grep -c /mnt/nextcloud /etc/fstab) $(grep -c 7.50 /etc/fstab)" = "1 1"
 check "a changed password is taken over" test "$(val POSTGRES_PASSWORD)" = new
+check "Nextcloud reads address and password from there, not from its config.php" \
+    bash -c "grep -q \"'dbhost' => 'POSTGRES_HOST', 'dbpassword' => 'POSTGRES_PASSWORD'\" nextcloud/site.config.php"
+# /proc/mounts cannot be faked in a container, so let the script read a file.
+sed -i 's|/proc/mounts|/tmp/mounts|' bootstrap.sh; echo "192.168.7.50:/mnt/clouddata/nextcloud /mnt/nextcloud nfs4 rw 0 0" > /tmp/mounts
+check "with an unchanged address a mounted share needs no reboot" bash bootstrap.sh
+sed -i 's/CLOUDDATA_IP=.*/CLOUDDATA_IP=192.168.7.51/' site.env
+check "with a changed one it asks for a reboot" bash -c 'bash bootstrap.sh; [[ $? -eq 75 ]]'
+check "and then succeeds" bash bootstrap.sh
 rm -rf /home/cloud/cloud-app; put app cloud-app cloud2; printf '%s\n' "${shared[@]}" >> site.env
 check "cloud2: bootstrap runs" bash bootstrap.sh
 check "cloud2 does not run the background jobs" test -z "$(val COMPOSE_PROFILES)"

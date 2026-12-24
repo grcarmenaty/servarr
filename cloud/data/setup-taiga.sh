@@ -28,17 +28,22 @@ if [[ "$(env_get SECRET_KEY)" == *taiga-secret-key* ]]; then
     chmod 600 .env
     for key in POSTGRES_PASSWORD RABBITMQ_PASS RABBITMQ_ERLANG_COOKIE; do env_set "$key" "$(rand 32)"; done
     env_set EMAIL_USE_TLS False           # no mail server: mails go to the log of taiga-back
+    env_set EMAIL_DEFAULT_FROM "taiga@${DOMAIN}"
     env_set ENABLE_TELEMETRY False
     env_set SECRET_KEY "$(rand 48)"
 fi
 env_set TAIGA_DOMAIN "taiga.${DOMAIN}"
-env_set EMAIL_DEFAULT_FROM "taiga@${DOMAIN}"
 
 # Upstream uses "latest" images, no restart policy, and volumes on the root disk.
+# Its login cookies only work over https: over http the admin page, the only
+# place to add users, would answer every login with "403 CSRF".
 mkdir -p "$DATA/db" "$DATA/media"
 cat > docker-compose.override.yml <<YML
 services:
-  taiga-back: { image: "taigaio/taiga-back:${BACK}", restart: unless-stopped }
+  taiga-back:
+    image: "taigaio/taiga-back:${BACK}"
+    restart: unless-stopped
+    environment: { SESSION_COOKIE_SECURE: "False", CSRF_COOKIE_SECURE: "False" }
   taiga-async: { image: "taigaio/taiga-back:${BACK}", restart: unless-stopped }
   taiga-front: { image: "taigaio/taiga-front:${FRONT}", restart: unless-stopped }
   taiga-events: { image: "taigaio/taiga-events:${EVENTS}", restart: unless-stopped }
