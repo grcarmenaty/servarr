@@ -82,7 +82,9 @@ Right after that, do these in order:
 **Open WebUI's own tools are off** on purpose. It has 32 of them, for managing notes,
 calendars, automations and even models, and would describe them all to the model with
 every message. That is about 10,000 tokens, minutes of waiting on the CPU, and this
-model uses tools too eagerly. If you want some: *Admin Panel → Settings → Models*.
+model uses tools too eagerly. Uploaded files and web search work without them. If you want
+the tools: *Admin Panel → Settings → Models*, switch on the built-in tools and set
+*Function Calling* to *Native* (I read these names in the program, not on the page).
 
 ### Use the API
 
@@ -116,10 +118,11 @@ expose to it. That list is the limit, not the model's judgement.
 ## How requests find a card
 
 - The router accepts a card only when its model is loaded, and drops it after about
-  15 seconds without an answer. Nothing has to be configured for that.
+  20 seconds without an answer. Nothing has to be configured for that.
 - Several cards with the same model share the work. A chat stays on the card where it
   started, because that card still has it in memory. If the card goes away, the chat
-  continues on another; that one answer takes longer.
+  continues on another; that one answer takes longer. A chat longer than about 16,000 tokens
+  (some 12,000 words) needs a card: the CPU model refuses it.
 - When a card dies in the middle of an answer, that answer is lost: send it again. In
   a test, the first two requests after both cards died at once failed too.
 - The response header `X-Served-By` says who answered: `gpu1`, `gpu2`, `gpu3` or `cpu`.

@@ -4,7 +4,7 @@
     sudo python3 measure.py          # one long text and one long answer, ~1 minute
     sudo python3 measure.py 30       # keep the card busy for 30 minutes
 """
-import json, random, subprocess, sys, time, urllib.request
+import http.client, json, random, subprocess, sys, time, urllib.request
 
 URL = "http://127.0.0.1:8080/v1/chat/completions"
 WORDS = "house river stone cloud paper green seven music table window garden silver".split()
@@ -37,7 +37,12 @@ def main():
     end, first, last, hottest, throttled = time.time() + minutes * 60, None, None, 0, False
     print("  reading t/s  answering t/s   card")
     while True:
-        t = ask(4000 if minutes == 0 or first is None else 1000, 400)
+        try:
+            t = ask(4000 if minutes == 0 or first is None else 1000, 400)
+        except (OSError, http.client.HTTPException) as e:
+            c = card()
+            sys.exit(f"  PROBLEM: no answer from the model ({e})" + (f", card at {c[0]:.0f} C" if c else "")
+                     + "\n  If gpu-guard stopped it because of heat: journalctl -u gpu-guard")
         c = card()
         last = t["predicted_per_second"]
         first = first or last

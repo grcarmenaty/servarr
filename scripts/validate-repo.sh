@@ -27,6 +27,13 @@ if command -v shellcheck >/dev/null; then
     if shellcheck -x -S warning "${sh[@]}"; then ok "shellcheck"; else bad "shellcheck (above)"; fi
 else echo "  --   shellcheck not installed, skipped"; fi
 
+echo "== files that git leaves out"
+if git rev-parse --git-dir >/dev/null 2>&1; then
+    # Ignored on purpose: secrets and leftovers. Anything else would be missing in a fresh copy.
+    lost="$(git ls-files --others --ignored --exclude-standard | grep -vE '(^|/)(\.env|site\.env|cluster\.local\.env)$|(^|/)(secrets|wg-clients|__pycache__)/|\.(key|pem|token|tmp|bak.*)$|\.DS_Store$' || true)"
+    if [[ -z "$lost" ]]; then ok "nothing that is needed"; else bad "ignored by .gitignore, so missing in a fresh copy: ${lost//$'\n'/ }"; fi
+else echo "  --   no git here, skipped"; fi
+
 echo "== compose files"
 python3 - <<'PY' || bad "compose files (above)"
 import glob, re, sys

@@ -99,7 +99,7 @@ anywhere else.
 | servarr, Home Assistant, photos | HA restart | 2–3 min + startup |
 | Caddy — **every `*.home.lan` address** — WireGuard, Kuma, ntfy, Forgejo, aiops | HA restart | about 2 min |
 | AI server: chats, accounts, address | HA restart | 2–3 min + startup |
-| AI server: answers | the other P40 cards, else a small model on the CPU | about 15 s per lost card |
+| AI server: answers | the other P40 cards, else a small model on the CPU | about 20 s |
 | Wazuh | none by default | until the node returns, or you start it by hand (below) |
 | a GPU worker, a desktop with a card | none | until its node returns |
 

@@ -58,6 +58,8 @@ services:
       # Open WebUI would send 32 tools of its own with every message, 10,000 tokens:
       # minutes of waiting on the CPU, and this model uses tools too eagerly (docs/16).
       DEFAULT_MODEL_METADATA: '{"capabilities": {"builtin_tools": false}}'
+      # Without those tools, uploaded files and web search only reach the model this way.
+      DEFAULT_MODEL_PARAMS: '{"function_calling": "legacy"}'
       WEBUI_URL: http://chat.${DOMAIN}
       # Without this, any other page on the home domain can read a user's chats.
       CORS_ALLOW_ORIGIN: http://chat.${DOMAIN};http://${AI_IP}:3000

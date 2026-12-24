@@ -29,6 +29,21 @@ check "an edited router config restarts the router" test "$(sum)" != "$s1"
 check "compose uses the checksums" test "$(grep -c '_CONFIG_SUM' docker-compose.yml)" -eq 2
 keys="$(grep '^LLAMA_KEY_' .env)"
 
+# Open WebUI keeps its own copy of the key
+cat > /tmp/db.py <<'P'
+import json, sqlite3, sys
+c = sqlite3.connect("/tmp/webui.db")
+if sys.argv[1:]:
+    c.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+    c.executemany("INSERT INTO config VALUES (?, ?)", [("openai.api_keys", '["old", "mine", "old"]'), ("openai.api_base_urls",
+        '["http://router:8080/v1", "http://example.org/v1", "http://127.0.0.1:8081/v1"]')]); c.commit()
+print(",".join(json.loads(c.execute("SELECT value FROM config WHERE key = 'openai.api_keys'").fetchone()[0])))
+P
+/usr/bin/python3 /tmp/db.py new >/dev/null; /usr/bin/python3 webui-key.py /tmp/webui.db NEW >/dev/null
+check "a new key replaces the router's, not a person's own" test "$(/usr/bin/python3 /tmp/db.py)" = NEW,mine,NEW
+check "no database yet: nothing to do" /usr/bin/python3 webui-key.py /tmp/none.db NEW
+check "the front does this on every deploy" called 'python3 webui-key.py /opt/ai/open-webui/webui.db [0-9a-f]{48}'
+
 rm .env; site gpu2 local-main
 refute "a worker without a card stops" boot
 check "and says what to run" said 27-add-p40
@@ -57,16 +72,26 @@ check "is fetched" called 'fetch local-dense'
 refute "and needs no disk test" called table-speed
 check "power limit service" grep -q 'nvidia-smi -pl 150' /etc/systemd/system/gpu-power-limit.service
 check "the limit survives a restart of the model server" grep -q 'nvidia-smi -pm 1' /etc/systemd/system/gpu-power-limit.service
+# After=multi-user.target made a loop with low-idle-power.sh: systemd then left one of the two out
+refute "and does not wait for the end of the boot" grep -q 'After=multi-user' /etc/systemd/system/gpu-power-limit.service
 check "same keys as before" test "$(cat secrets/llama_keys)" = "$k"
 
 # ── heat guard ────────────────────────────────────────────────────────────
 printf '#!/bin/sh\ncat /tmp/temp\n' > /tmp/stubs/nvidia-smi; : > "$CALLS"
+# a container that is up or not, as /tmp/up says
+rm /tmp/stubs/docker; cat > /tmp/stubs/docker <<'D'
+#!/bin/sh
+echo "docker $*" >> "$CALLS"
+case "$*" in "compose ps"*) if [ -e /tmp/up ]; then echo id; fi ;; "compose stop"*) rm -f /tmp/up ;; "compose start"*) touch /tmp/up ;; esac
+D
+chmod +x /tmp/stubs/docker; touch /tmp/up
 export FLAG=/tmp/guard PAUSE=0.1
 guard() { echo "$1" > /tmp/temp; timeout 0.6 bash gpu-guard.sh >/tmp/g.out 2>&1; true; }
 guard 70; refute "70 C: nothing happens" called compose
 guard 90; check "90 C: stops the model" called 'docker compose stop'
 check "once" test "$(grep -c 'compose stop' "$CALLS")" -eq 1
 guard 75; refute "75 C: stays off" called 'compose start'
+touch /tmp/up; : > "$CALLS"; guard 90; check "started by a deploy while hot: stopped again" called 'docker compose stop'
 guard 60; check "60 C: starts it again" called 'docker compose start'
 : > "$CALLS"; guard "N/A"; refute "an unreadable temperature changes nothing" called compose
 finish

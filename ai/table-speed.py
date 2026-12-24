@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Can this disk keep up with the lookup table of the Qwen4 models (docs/16)?
+"""Can this disk keep up with the lookup table of the Qwen4 models (docs/18)?
 
 llama.cpp reads 16 random rows of an 11.5 GB table for every token: all at once
 for one token while it answers, for 512 tokens at a time while it reads a prompt.
 This does the same on the largest model file, without the disk cache.
 
-    python3 table-speed.py /mnt/models/gguf      # about 15 seconds
+    python3 table-speed.py /mnt/models/gguf      # seconds; a minute on a hard disk
 """
 import glob, mmap, os, random, sys, time
 
@@ -32,7 +32,7 @@ def measure(path, seconds):
     seen, out = set(), []
     for count in (ROWS, ROWS * 512):
         times, end = [], time.monotonic() + seconds
-        while len(times) < 3 or (time.monotonic() < end and len(times) < 200):
+        while not times or (time.monotonic() < end and len(times) < 200):
             pages = set()
             while len(pages) < count:                       # never the same page twice
                 p = random.randrange(size // PAGE) * PAGE

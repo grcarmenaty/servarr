@@ -23,6 +23,10 @@ check "the LXC variant runs" on3 env OUT_pveam='x debian-13-standard_13.1-2_amd6
 refute "no @TOKEN@ is left in what it installs" grep -E '@[A-Z_]+@' /tmp/pushed-provision.sh
 check "only the chat page itself may read chats" grep -q '^CORS_ALLOW_ORIGIN=http://chat.home.lan;http://10.0.0.27:3000$' /tmp/pushed-provision.sh
 check "the LXC knows the GPU workers' addresses" grep -q '^GPU3_IP=10.0.0.18$' /tmp/pushed-provision.sh
+for f in /repo/ai/docker-compose.yml /tmp/pushed-provision.sh; do
+    check "files and web search reach the model without the built-in tools (${f##*/})" grep -qE "DEFAULT_MODEL_PARAMS[:=] ?'\{\"function_calling\": \"legacy\"\}'" "$f"
+done
+check "the key script comes along" bash -c 'tar -tf /tmp/pushed-ai.tar | grep -qx webui-key.py'
 check "the container exists" grep -q 'name: ai' /etc/pve/nodes/node3/lxc/108.conf
 refute "no unfinished marker is left" grep -q provisioning /etc/pve/nodes/node3/lxc/108.conf
 

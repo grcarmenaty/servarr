@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional, in a GPU worker (docs/16): a P40 with a model loaded draws about 50 W
+# Optional, in a GPU worker (docs/18): a P40 with a model loaded draws about 50 W
 # while it does nothing. nvidia-pstated (GPL-3.0) lets it rest at about 10 W.
 # It is a small third-party program without an NVIDIA equivalent, so it is not
 # installed by default. Do this only after the card has worked well without it.
@@ -42,6 +42,11 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable --now nvidia-pstated
+sleep 3
+if ! systemctl is-active -q nvidia-pstated; then
+    journalctl -u nvidia-pstated -n 5 --no-pager -o cat
+    echo "ERROR: it does not run (messages above). Undo it: sudo bash low-idle-power.sh remove"; exit 1
+fi
 echo "Installed. Wait a minute without using the AI, then check (expect P8 and about 10 W):"
 echo "  nvidia-smi --query-gpu=pstate,power.draw --format=csv"
-echo "Then measure the speed again (docs/16). If it dropped: sudo bash low-idle-power.sh remove"
+echo "Then measure the speed again (docs/18). If it dropped: sudo bash low-idle-power.sh remove"

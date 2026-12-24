@@ -41,7 +41,7 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 sed -e "s|@DOMAIN@|${DOMAIN}|g" -e "s|@AI_IP@|${AI_LXC_IP}|g" \
     -e "s|@GPU1_IP@|${GPU_IPS[0]}|" -e "s|@GPU2_IP@|${GPU_IPS[1]}|" -e "s|@GPU3_IP@|${GPU_IPS[2]}|" \
     "${SCRIPT_DIR}/core/provision-ai-lxc.sh" > "$work/provision.sh"
-tar -C "${REPO_DIR}/ai" -cf "$work/ai.tar" models.tsv fetch-models.sh haproxy.cfg models/cpu.env
+tar -C "${REPO_DIR}/ai" -cf "$work/ai.tar" models.tsv fetch-models.sh haproxy.cfg webui-key.py models/cpu.env
 pct push "$AI_LXC_ID" "$work/provision.sh" /root/provision.sh
 pct push "$AI_LXC_ID" "$work/ai.tar" /root/ai.tar
 pct exec "$AI_LXC_ID" -- bash /root/provision.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up the AI front ("ai") or a GPU worker ("gpu1", "gpu2", "gpu3"), docs/16.
+# Set up the AI front ("ai") (docs/16) or a GPU worker ("gpu1", "gpu2", "gpu3", docs/18).
 # Run through scripts/deploy-guest.sh, which also reboots the VM and calls this
 # again when it exits with code 75. Safe to re-run.
 
@@ -26,7 +26,7 @@ EOF
     if ! nvidia-smi >/dev/null 2>&1; then
         if [[ -f /var/lib/ai-driver-installed && "$(cat /var/lib/ai-driver-installed)" != "$(cat /proc/sys/kernel/random/boot_id)" ]]; then
             dmesg | grep -iE 'nvidia|nvrm' | tail -15 >&2 || true
-            die "the NVIDIA driver is installed and the VM was rebooted, but nvidia-smi still fails (messages above; docs/16, Troubleshooting)"
+            die "the NVIDIA driver is installed and the VM was rebooted, but nvidia-smi still fails (messages above; docs/18, Afterwards)"
         fi
         log "Installing the NVIDIA 580 driver and the kernel it was built for"
         apt-get -y -q full-upgrade
@@ -52,7 +52,7 @@ EOF
     cat > /etc/systemd/system/gpu-power-limit.service <<'EOF'
 [Unit]
 Description=Limit the GPU to 150 W
-After=multi-user.target
+After=nvidia-persistenced.service
 
 [Service]
 Type=oneshot
@@ -107,10 +107,11 @@ done > secrets/llama_keys
 chmod 600 secrets/llama_keys
 env_set LLAMA_CONFIG_SUM "$(sha256sum < secrets/llama_keys | cut -c1-16)"
 env_set ROUTER_CONFIG_SUM "$(sha256sum < haproxy.cfg | cut -c1-16)"
+if [[ "$GUEST_NAME" != gpu* ]]; then python3 webui-key.py /opt/ai/open-webui/webui.db "$(env_get LLAMA_KEY_WEBUI)"; fi
 
 bash fetch-models.sh "$model"
 if [[ "$GUEST_NAME" == gpu* && "$model" != local-dense ]]; then
     log "Can this disk keep up with the model's lookup table?"
-    python3 table-speed.py /mnt/models/gguf || warn "see 'The disk under the lookup table' in docs/16"
+    python3 table-speed.py /mnt/models/gguf || warn "see 'The disk under the lookup table' in docs/18"
 fi
 log "Bootstrap done"

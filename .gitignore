@@ -10,6 +10,7 @@ wg-clients/
 
 # Configuration without secrets: tracked. Private values: cluster.local.env.
 !scripts/cluster.env
+!ai/models/*.env
 
 # Local leftovers
 *.bak

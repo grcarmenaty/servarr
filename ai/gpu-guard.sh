@@ -14,7 +14,9 @@ while true; do
     t="$(timeout 10 nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader 2>/dev/null | sort -n | tail -1)"
     if [[ ! "$t" =~ ^[0-9]+$ ]]; then
         echo "cannot read the card's temperature"
-    elif (( t >= STOP_AT )) && [[ ! -e "$FLAG" ]]; then
+    elif (( t >= STOP_AT )); then
+        # Look at the container, not at the flag: a deploy may have started it again.
+        [[ -n "$(docker compose ps -q --status running --status restarting llama)" ]] || { sleep "$PAUSE"; continue; }
         echo "card at ${t} C: stopping the model. Check the fan and the air duct."
         touch "$FLAG"; docker compose stop -t 5 llama
     elif (( t <= START_AT )) && [[ -e "$FLAG" ]]; then

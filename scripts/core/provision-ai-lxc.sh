@@ -99,6 +99,7 @@ OPENAI_API_BASE_URLS=http://127.0.0.1:8080/v1;http://127.0.0.1:8081/v1
 OPENAI_API_KEYS=$webui_key;$webui_key
 ENABLE_FORWARD_USER_INFO_HEADERS=true
 DEFAULT_MODEL_METADATA='{"capabilities": {"builtin_tools": false}}'
+DEFAULT_MODEL_PARAMS='{"function_calling": "legacy"}'
 WEBUI_SECRET_KEY=$(sed -n 's/^WEBUI_SECRET_KEY=//p' "$APP/.env")
 WEBUI_URL=http://chat.@DOMAIN@
 CORS_ALLOW_ORIGIN=http://chat.@DOMAIN@;http://@AI_IP@:3000
@@ -107,6 +108,7 @@ DEFAULT_USER_ROLE=pending
 ENABLE_API_KEYS=true
 EOF
 )
+"$APP/open-webui/venv/bin/python" "$APP/webui-key.py" "$APP/open-webui/data/webui.db" "$webui_key"
 unit() { # unit <name> <user> <command> [extra line]
     cat > "/etc/systemd/system/$1.service" <<EOF
 [Unit]
@@ -127,7 +129,7 @@ EOF
 }
 unit open-webui webui "$APP/open-webui/venv/bin/open-webui serve --host 0.0.0.0 --port 3000" "EnvironmentFile=$APP/open-webui.env
 WorkingDirectory=$APP/open-webui/data"
-unit whisper wyoming "$APP/whisper/venv/bin/wyoming-faster-whisper --uri tcp://0.0.0.0:10300 --model small-int8 --language es --data-dir /mnt/models/whisper --download-dir /mnt/models/whisper"
+unit whisper wyoming "$APP/whisper/venv/bin/wyoming-faster-whisper --uri tcp://0.0.0.0:10300 --model small-int8 --language es --data-dir /mnt/models/whisper --download-dir /mnt/models/whisper" "Environment=HF_HOME=/mnt/models/whisper/.cache"      # its default is not writable
 unit piper wyoming "$APP/piper/venv/bin/wyoming-piper --uri tcp://0.0.0.0:10301 --voice es_ES-davefx-medium --data-dir /mnt/models/piper --download-dir /mnt/models/piper"
 systemctl daemon-reload
 systemctl enable haproxy llama open-webui whisper piper
