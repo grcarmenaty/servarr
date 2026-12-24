@@ -153,14 +153,13 @@ comes through WireGuard (docs/09). Encrypt backups that leave the house too.
 
 ### OSD memory
 
-`OSD_MEMORY_TARGET` in `cluster.env` is 3 GiB per OSD instead of Ceph's
-default 4 GiB; `04-create-osds.sh` applies it. With 5 OSDs per node that
-leaves 5 GiB more for guests (docs/06). With **six** data disks per node set 2.5 GiB
-(`2684354560`), or the guests of a failed node no longer fit next to a P40. On nodes with 16 GB or less, use
-2 GiB (`2147483648`). To change it later:
+`OSD_MEMORY_TARGET` in `cluster.env` is 2.5 GiB per OSD instead of Ceph's
+default 4 GiB; `04-create-osds.sh` applies it. With six OSDs per node that leaves
+9 GiB more for guests (docs/06), and with the databases on an SSD the disks need less. On
+nodes with 16 GB or less, use 2 GiB (`2147483648`). To change it later:
 
 ```bash
-ceph config set osd osd_memory_target 3221225472
+ceph config set osd osd_memory_target 2684354560
 ```
 
 It is a target, not a hard limit: during recovery an OSD can use more.
@@ -222,26 +221,27 @@ guests on `vm-pool`.
 ## 6. Final health check
 
 ```bash
-ceph -s          # HEALTH_OK, 3 mons, 15 osds up and in
-ceph df          # 27 TB raw shows as about 24.6 TiB
+ceph -s          # HEALTH_OK, 3 mons, 18 osds up and in
+ceph df          # 30 TB raw shows as about 27.3 TiB
 bash 99-health-check.sh
 ```
 
 ## Capacity: never go above 55% raw
 
 `ceph df` → `%RAW USED` must stay **below 55%**. With this hardware that is
-about **4.95 TB** of data (each byte is stored three times).
-`99-health-check.sh` fails above it.
+about **5.5 TB** of data (each byte is stored three times), if all disks work. With
+fewer or uneven disks the limit is lower: `99-health-check.sh` works it out from
+`OSD_DISKS_TB` in `cluster.env` and fails above it.
 
 Why so low? There are three hosts and three copies, so every host holds one
 complete copy. When a disk dies, its data can only be rebuilt on the *other
 disks of the same host*.
 
 ```
-Each node:                      9 TB, of which 2 disks have 3 TB
-One 3 TB disk dies:             6 TB left on that node
-Ceph stops rebuilding at 90%:   5.4 TB must hold the node's full copy
-5.4 of 9 TB                     60%, minus some margin because disks
+Each node:                      10 TB, of which 2 disks have 3 TB
+One 3 TB disk dies:             7 TB left on that node
+Ceph stops rebuilding at 90%:   6.3 TB must hold the node's full copy
+6.3 of 10 TB                    63%, minus some margin because disks
                                 never fill evenly → 55%
 ```
 

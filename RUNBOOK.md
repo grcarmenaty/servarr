@@ -54,8 +54,7 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
    (docs/03).
 4. **Label** in each machine: the system disk, the 1 GbE port, the two 10 GbE ports.
    The system disk is the NVMe SSD. Decide where the Ceph databases go: on a free part of
-   it, or on an SSD of their own (docs/05). Count your data disks per node: with six
-   instead of five, change three values first (docs/00).
+   it, or on an SSD of their own (docs/05).
 5. **A monitor and keyboard** for the installation. A Ryzen without integrated graphics
    shows no picture without a graphics card, so you may have to move one from node to
    node.
@@ -119,6 +118,19 @@ Reboot each node afterwards: the update usually brings a new kernel.
 `ls /sys/firmware/efi` shows files. If it does not exist, the node starts in legacy mode:
 switch CSM off and install it again now, or it can never hold a Tesla P40.
 
+### Test the old disks
+
+*Each node*, all three at the same time. It only reads, and takes a night:
+
+```bash
+bash test-disks.sh --long
+bash test-disks.sh                   # 8 hours later: the verdicts
+```
+
+Replace or leave out what is `BAD`, move disks so that all nodes have about the same, write
+the result into `OSD_DISKS_TB` in `cluster.env` and run `validate-repo.sh` (docs/00). You can
+do Phases 4 and 5 while the disks are being tested.
+
 ## Phase 4: 10 GbE mesh
 
 1. Cable the triangle: node1 X → node2 Y, node2 X → node3 Y, node3 X → node1 Y.
@@ -181,8 +193,8 @@ password manager. Repeat this after every disk you add or replace:
 ceph config-key dump | grep dm-crypt
 ```
 
-**Checkpoint 6**: `ceph osd tree` shows one OSD per data disk (15, or 18 with six per
-node), all `up`; `ceph -s` says
+**Checkpoint 6**: `ceph osd tree` shows one OSD per data disk (18 if all
+work), all `up`; `ceph -s` says
 `HEALTH_OK`.
 
 ## Phase 7: Storage pools (any node)
@@ -192,7 +204,7 @@ bash 05-create-pools.sh
 ```
 
 **Checkpoint 7**: `ceph -s` is `HEALTH_OK` after a few minutes, and `ceph df` shows
-about 24.6 TiB raw (27 TB; with six disks per node 27.3 TiB, 30 TB).
+about 27.3 TiB raw (30 TB), if all disks work.
 
 ## Phase 8: Try a failure while nothing is at stake
 

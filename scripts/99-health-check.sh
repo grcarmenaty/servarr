@@ -50,7 +50,8 @@ elif [[ -f /etc/pve/ceph.conf ]]; then
 
     section "Ceph capacity"
     ceph df | sed -n '1,8p' || FAIL=1
-    # Above 55% raw, one dead 3 TB disk no longer fits on its own host (docs/05).
+    # Above this, one dead disk no longer fits on the others of its host (docs/05).
+    read -r _ LIMIT < <(ceph_capacity)
     # With separate SSD and HDD pools the fuller of the two counts.
     SPLIT=""; if [[ "$MEDIA_POOL" != "$VM_POOL" ]]; then SPLIT=1; fi
     USED="$(ceph df -f json 2>/dev/null | python3 -c '
@@ -58,9 +59,9 @@ import json, sys
 d = json.load(sys.stdin)
 all = [d["stats"]] + (list(d.get("stats_by_class", {}).values()) if sys.argv[1] else [])
 print(max(round(100 * s["total_used_raw_bytes"] / (s["total_bytes"] or 1)) for s in all))' "$SPLIT" 2>/dev/null || true)"
-    echo "  raw used: ${USED:-?}% (limit 55%)"
+    echo "  raw used: ${USED:-?}% (limit ${LIMIT}%)"
     if [[ -z "$USED" ]]; then warn "cannot read the Ceph usage"; FAIL=1
-    elif (( USED > 55 )); then warn "over 55% raw: free space or add disks before one fails (docs/05)"; FAIL=1; fi
+    elif (( USED > LIMIT )); then warn "over ${LIMIT}% raw: free space or add disks before one fails (docs/05)"; FAIL=1; fi
 
     section "OSD tree"
     ceph osd tree || FAIL=1

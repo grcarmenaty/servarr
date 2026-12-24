@@ -216,3 +216,14 @@ lxc_start_wait() { # lxc_start_wait <id>: running, with working DNS
     pct exec "$1" -- bash -c 'for i in $(seq 1 30); do getent hosts deb.debian.org >/dev/null && exit 0; sleep 2; done; exit 1' \
         || die "container $1 has no network or DNS"
 }
+
+# ceph_capacity: "<TB safe to fill> <percent raw used at that point>" for OSD_DISKS_TB.
+# The data of a dead disk must fit on the other disks of its own node, below Ceph's
+# 90% mark, less 5% because disks never fill evenly; and never more than 55%.
+ceph_capacity() {
+    printf '%s\n' "${OSD_DISKS_TB[@]}" | awk '
+        { t = big = 0; for (i = 1; i <= NF; i++) { t += $i; if ($i > big) big = $i }
+          s = 0.9 * (t - big) - 0.05 * t; if (s > 0.55 * t) s = 0.55 * t; if (s < 0) s = 0
+          sum += t; if (NR == 1 || s < safe) safe = s }
+        END { if (sum == 0) print "0 0"; else printf "%.2f %d\n", safe, 100 * NR * safe / sum }'
+}

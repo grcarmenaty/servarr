@@ -140,7 +140,7 @@ Per node:
 
 ```
 RAM a 64 GB node really has                     ~62   GB
-− 5 OSDs × 3 GiB (OSD_MEMORY_TARGET)             15   GB
+− 6 OSDs × 2.5 GiB (OSD_MEMORY_TARGET)           15   GB
 − Proxmox, Ceph MON/MGR/MDS, file cache           3.5 GB
 = for guests                                    ~43.5 GB
 ```

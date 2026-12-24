@@ -65,12 +65,11 @@ done < <(grep -rohE '@[A-Z0-9_]+@' scripts/core aiops 2>/dev/null | grep -vx '@T
 [[ $n -eq 0 ]] && ok "every @TOKEN@ is filled in by a script"
 
 echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
-    ( set -e
-      # shellcheck source=cluster.env
-      source scripts/cluster.env
-      # shellcheck source=/dev/null
-      if [[ -f scripts/cluster.local.env ]]; then source scripts/cluster.local.env; fi
-      echo "nodes ${NODE_NAMES[*]}"; echo "osd ${OSD_MEMORY_TARGET:-4294967296} ${OSDS_PER_NODE} ${OSD_TB_PER_NODE}"
+    ( # shellcheck source=lib.sh
+      source scripts/lib.sh          # reads cluster.env and cluster.local.env
+      echo "nodes ${NODE_NAMES[*]}"; echo "osd ${OSD_MEMORY_TARGET:-4294967296} $(ceph_capacity)"
+      if [[ ${#OSD_DISKS_TB[@]} -ne ${#NODE_NAMES[@]} ]]; then echo "bad OSD_DISKS_TB needs one entry per node"; fi
+      for i in "${!NODE_NAMES[@]}"; do echo "disks ${NODE_NAMES[$i]} $(wc -w <<<"${OSD_DISKS_TB[$i]:-}")"; done
       g() { echo "guest $1 $2 $3 $4 ${GUEST_NODE[$1]:-NONE} $5"; }   # id name ip mem node disks
       for i in "${!CORE_LXC_NAMES[@]}"; do g "${CORE_LXC_IDS[$i]}" "${CORE_LXC_NAMES[$i]}" "${CORE_LXC_IPS[$i]}" "${CORE_LXC_MEM[$i]}" "$CORE_LXC_DISK_GB"; done
       for i in "${!CLOUD_APP_VMIDS[@]}"; do g "${CLOUD_APP_VMIDS[$i]}" "${CLOUD_APP_NAMES[$i]}" "${CLOUD_APP_IPS[$i]}" "$CLOUD_APP_MEMORY_MB" "$CLOUD_APP_ROOT_GB"; done
@@ -99,14 +98,15 @@ echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
       done
     ) | python3 -c '
 import itertools, sys
-G, W, ips, apart, err = [], [], {}, {}, 0
+G, W, ips, apart, disks, err = [], [], {}, {}, {}, 0
 def bad(m):
     global err; err = 1; print(f"  \033[1;31mFAIL\033[0m {m}")
 def ok(m): print(f"  \033[1;32mok\033[0m   {m}")
 for l in sys.stdin:
     k, *v = l.split()
     if k == "nodes": nodes = v
-    elif k == "osd": osd, disks, tb = int(v[0]) / 2**30, int(v[1]), float(v[2])
+    elif k == "osd": osd, safe = int(v[0]) / 2**30, float(v[1])
+    elif k == "disks": disks[v[0]] = int(v[1])
     elif k in ("guest", "worker"):
         (G if k == "guest" else W).append((int(v[0]), v[1], v[2], int(v[3]) / 1024, v[4], int(v[5]))); ips.setdefault(v[2], []).append(v[1])
     elif k == "ip": ips.setdefault(v[1], []).append(v[0])
@@ -119,7 +119,7 @@ if len({g[0] for g in G + W}) != len(G + W): bad("a guest ID is used twice")
 if set(g[4] for g in G + W) - set(nodes): bad("a guest has no valid node in GUEST_NODE"); sys.exit(1)
 if len({w[4] for w in W}) != len(W): bad("two GPU workers are planned for one node")
 # 62 GB visible of 64, the OSDs, 3.5 GB for Proxmox, Ceph mon/mgr/mds and cache
-free = 62 - disks * osd - 3.5
+free = {n: 62 - disks[n] * osd - 3.5 for n in nodes}
 # Cards can arrive in any order: check every combination of nodes that have one.
 for r in range(len(W) + 1):
     low, fits = (99, ""), True
@@ -127,9 +127,9 @@ for r in range(len(W) + 1):
         where = "+".join(w[4] for w in have) or "none"
         use = {n: sum(g[3] for g in G + list(have) if g[4] == n) for n in nodes}
         for n in nodes:
-            if use[n] > free: bad(f"P40 in {where}: {n} needs {use[n]:.1f} GB for guests but has {free:.1f}"); fits = False
+            if use[n] > free[n]: bad(f"P40 in {where}: {n} needs {use[n]:.1f} GB for guests but has {free[n]:.1f}"); fits = False
         for dead in nodes:                   # a worker dies with its node, the HA guests move
-            room = {n: free - use[n] for n in nodes if n != dead}
+            room = {n: free[n] - use[n] for n in nodes if n != dead}
             at = {g[0]: g[4] for g in G if g[4] != dead}
             # Like Proxmox: one by one in order of their ID, to the emptiest node
             # that does not hold the other half of the pair.
@@ -141,8 +141,7 @@ for r in range(len(W) + 1):
     if low[0] < 0: bad(f"{r} cards: the HA guests do not fit, {-low[0]:.1f} GB short ({low[1]})")
     elif fits: ok(f"{r} x P40, in any combination of nodes: fits; in the worst case {low[0]:.1f} GB stay free ({low[1]})")
 disk = sum(g[5] for g in G + W) * 2**30 / 1e12
-safe = tb * 0.55
-if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, safe capacity is {safe:.2f} TB")
+if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, with OSD_DISKS_TB only {safe:.2f} TB are safe: make SERVARR_DATA_GB smaller")
 else: ok(f"disks {disk:.1f} of {safe:.2f} TB on Ceph, with all three workers")
 sys.exit(err)' || fail=1
 
