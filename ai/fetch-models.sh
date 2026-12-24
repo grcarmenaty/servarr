@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download a model of the current profile and verify its checksum.
+# Download a model for this machine (front or GPU worker) and verify its checksum.
 #
 #   bash fetch-models.sh [name]        # default: local-main
 #
@@ -10,11 +10,11 @@ cd "$(dirname "$0")"
 WANT="${1:-local-main}"
 DIR="${MODEL_DIR:-/mnt/models/gguf}"
 BASE="${HF_BASE:-https://huggingface.co}"
-PROFILE="$(sed -n 's/^AI_PROFILE=//p' .env | tail -1)"
+ROLE="$(sed -n 's/^AI_ROLE=//p' .env | tail -1)"
 
 found=0
-while IFS=$'\t' read -r profiles name repo rev file bytes sha; do
-    [[ "$profiles" != \#* && ",$profiles," == *",$PROFILE,"* && "$name" == "$WANT" ]] || continue
+while IFS=$'\t' read -r role name repo rev file bytes sha; do
+    [[ "$role" == "$ROLE" && "$name" == "$WANT" ]] || continue
     found=1
     if [[ -f "$DIR/$file" ]]; then echo "==> $name: $file is already here"; continue; fi
     part="$DIR/$file.part"
@@ -35,4 +35,4 @@ while IFS=$'\t' read -r profiles name repo rev file bytes sha; do
     fi
     mv "$part" "$DIR/$file"
 done < models.tsv
-[[ $found -eq 1 ]] || { echo "ERROR: no model '$WANT' for profile '$PROFILE' in models.tsv" >&2; exit 1; }
+[[ $found -eq 1 ]] || { echo "ERROR: no model '$WANT' for role '$ROLE' in models.tsv" >&2; exit 1; }

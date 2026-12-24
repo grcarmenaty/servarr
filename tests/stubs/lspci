@@ -9,7 +9,8 @@ esac
 slot="$(grep -oE '([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}(\.[0-7])?( |$)' <<<"$args" | head -1 | tr -d ' ')"; slot="${slot#0000:}"
 for l in "${L[@]}"; do
     [[ -n "$slot" && "$l" != "$slot"* ]] && continue
-    [[ "$args" == *"10de:"* && "$l" != *"10de:"* ]] && continue
+    want="$(grep -oE '10de:([0-9a-f]{4})?' <<<"$args" | head -1)"      # -d vendor:[device]
+    [[ -n "$want" && "$l" != *" $want"* ]] && continue
     echo "$l"; [[ "$args" == *k* ]] && echo "	Kernel driver in use: $drv"
 done
 exit 0

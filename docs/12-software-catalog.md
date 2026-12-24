@@ -41,6 +41,8 @@ local Redis on the nodes. That is Debian's Redis 8 package, used under the AGPL.
 
 | Software | Role | License | Source | Site/Docs |
 |----------|------|---------|--------|-----------|
+| HAProxy | sends each AI request to a card that is ready | GPL-2.0 | [github.com/haproxy/haproxy](https://github.com/haproxy/haproxy) | [haproxy.org](https://www.haproxy.org) |
+| nvidia-pstated *(optional)* | lower idle power of a P40 (docs/18) | GPL-3.0 | [github.com/sasha0552/nvidia-pstated](https://github.com/sasha0552/nvidia-pstated) | — |
 | llama.cpp | runs the language model | MIT | [github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | [server docs](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) |
 | Qwen4-35B-A3B, Qwen3.8-27B, Qwen3.5-4B (abliterated builds) | the models | Apache-2.0 | listed in `ai/models.tsv` | docs/16 |
 | aiops | maintenance agent, part of this repo | see LICENSE | `aiops/` | docs/17 |
@@ -48,7 +50,7 @@ local Redis on the nodes. That is Debian's Redis 8 package, used under the AGPL.
 | Wyoming Whisper | local speech-to-text (Home Assistant voice) | MIT | [github.com/OHF-Voice/wyoming-faster-whisper](https://github.com/OHF-Voice/wyoming-faster-whisper) | [rhasspy](https://github.com/rhasspy) |
 | Wyoming Piper | local text-to-speech | MIT; the engine, [piper1-gpl](https://github.com/OHF-Voice/piper1-gpl), GPL-3.0+ | [github.com/OHF-Voice/wyoming-piper](https://github.com/OHF-Voice/wyoming-piper) | [piper samples](https://rhasspy.github.io/piper-samples/) |
 | nvidia-container-toolkit *(only with a graphics card)* | GPU access for containers | Apache-2.0 | [github.com/NVIDIA/nvidia-container-toolkit](https://github.com/NVIDIA/nvidia-container-toolkit) | [docs](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/) |
-| NVIDIA driver + CUDA *(optional GPU path only)* | GPU driver/runtime | **proprietary**; the default CPU profile does not use it | [nvidia.com/drivers](https://www.nvidia.com/en-us/drivers/) | flagged deliberately |
+| NVIDIA driver + CUDA *(optional GPU path only)* | GPU driver/runtime | **proprietary**; not used until a card arrives | [nvidia.com/drivers](https://www.nvidia.com/en-us/drivers/) | flagged deliberately |
 
 ## Core services (LXCs 101–107)
 
@@ -155,7 +157,7 @@ removing something or buying memory. Small web apps still fit on cloud-data.
 | LibreNMS | SNMP network monitoring | GPL-3.0 | [github](https://github.com/librenms/librenms) · [librenms.org](https://www.librenms.org) | valuable once a managed switch exists |
 | Pi-hole | AdGuard alternative | EUPL-1.2 | [github](https://github.com/pi-hole/pi-hole) · [pi-hole.net](https://pi-hole.net) | AdGuard Home chosen (single binary, DoH out of the box) |
 | Suwayomi | manga downloader/server (pairs with Kavita) | MPL-2.0 | [github](https://github.com/Suwayomi/Suwayomi-Server) | add to the servarr compose if manga sources beyond Kapowarr are wanted |
-| ComfyUI | Stable Diffusion image generation | GPL-3.0 | [github](https://github.com/comfyanonymous/ComfyUI) | possible with the Tesla P40, but it would have to share the card with the language model |
+| ComfyUI | Stable Diffusion image generation | GPL-3.0 | [github](https://github.com/comfyanonymous/ComfyUI) | possible on a P40 of its own; the language model fills the card |
 | Crafty Controller | Minecraft server manager | GPL-3.0 (⚠ the game server itself is proprietary Mojang software) | [gitlab](https://gitlab.com/crafty-controller/crafty-4) · [craftycontrol.com](https://craftycontrol.com) | own VM, easy to make a desktop-factory sibling |
 
 **Deliberately skipped as redundant** (already covered by something

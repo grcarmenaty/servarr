@@ -11,9 +11,9 @@ script only creates the ones planned for its node.
 
 | Node | Guests |
 |------|--------|
-| node1 | servarr, Home Assistant, cloud1, photos, adguard, kuma, aiops |
-| node2 | cloud-data, cloud2, caddy, wireguard, adguard2, ntfy, forgejo |
-| node3 | wazuh, AI server (moves with `AI_PROFILE`, docs/16) |
+| node1 | servarr, Home Assistant, cloud1, photos, adguard, kuma, aiops. Later gpu1 |
+| node2 | cloud-data, cloud2, caddy, wireguard, adguard2, ntfy, forgejo. Later gpu2 |
+| node3 | wazuh, AI server. Later gpu3 (the P40 cards, docs/18) |
 
 For VMs you make yourself:
 
@@ -62,7 +62,7 @@ The script
 
 - puts all guests of `cluster.env` under HA, wherever they run, **except** those
   with `HA_ENROLL_WAZUH=no` / `HA_ENROLL_AI=no` and guests with a passed-through
-  GPU. If one of those is under HA, it is taken out;
+  card. If one of those is under HA, it is taken out;
 - adds two rules: cloud1 and cloud2, and adguard and adguard2, never share a node.
   In a fresh cluster this can take a minute or two, until the HA manager is up;
 - sets the HA scheduler to `static`, so it compares the guests' configured memory
@@ -95,15 +95,17 @@ anywhere else.
 | cloud-data (databases, files, household apps) | HA restart | 2–3 min + startup of ~27 containers |
 | servarr, Home Assistant, photos | HA restart | 2–3 min + startup |
 | Caddy — **every `*.home.lan` address** — WireGuard, Kuma, ntfy, Forgejo, aiops | HA restart | about 2 min |
-| Wazuh, AI server | none by default | until the node returns, or you start them by hand (below) |
-| AI server or desktop with a GPU | none | until its node returns |
+| AI server: chats, accounts, address | HA restart | 2–3 min + startup |
+| AI server: answers | the other P40 cards, else a small model on the CPU | about 15 s per lost card |
+| Wazuh | none by default | until the node returns, or you start it by hand (below) |
+| a GPU worker, a desktop with a card | none | until its node returns |
 
 With the planned placement, losing node1 leaves Nextcloud running; losing node2
 takes it down for a few minutes, because Caddy and cloud-data are there.
 
 ## Starting a guest by hand after its node died
 
-For guests without HA (Wazuh, AI). `qm start` on another node fails with
+For guests without HA (Wazuh). `qm start` on another node fails with
 *Configuration file … does not exist*, because the guest still belongs to the
 dead node.
 
@@ -126,7 +128,7 @@ dead node.
 Never do this with an HA guest: HA does it itself. It does not work for a guest
 with a GPU (a `hostpci` line in its config), because the card is in the dead node.
 
-If you did nothing, Wazuh and the AI server start again together with their node.
+If you did nothing, Wazuh starts again together with its node.
 
 ## Capacity
 
@@ -140,8 +142,8 @@ RAM a 64 GB node really has                     ~62   GB
 = for guests                                    ~43.5 GB
 ```
 
-`bash scripts/validate-repo.sh` does the sum from `cluster.env`, for each
-`AI_PROFILE`: whether every node can hold its planned guests, whether the HA
+`bash scripts/validate-repo.sh` does the sum from `cluster.env`, for zero to three
+P40 cards in every combination of nodes: whether every node can hold its planned guests, whether the HA
 guests of any one lost node fit on the other two, and whether all disks together
 stay below the 55% limit (docs/05). **Run it before you change memory, disks or
 placement, or add a guest.** It is the only place where the totals are kept; it
@@ -151,14 +153,15 @@ Three things to know about the result:
 
 - **Leaving a guest out of HA does not free memory by itself.** On a surviving
   node it keeps running and keeps its memory. The opt-out only means that Wazuh
-  and the AI server are not *added* to the survivors when their own node dies.
+  is not *added* to the survivors when its own node dies. A GPU worker never is.
 - **The HA scheduler weighs memory, but does not refuse.** If the guests do not
   fit, it overcommits a node, and Linux then kills processes there, possibly a VM
   or an OSD. Small enough guests are the only real protection.
-- **When memory gets tight, stop the optional ones first**: `qm shutdown 207` (AI),
+- **When memory gets tight, stop the optional ones first**: `qm shutdown 207` (AI)
+  and the GPU workers 211–213,
   then `qm shutdown 206` (Wazuh).
 
-To put Wazuh and the AI server under HA as well, add memory, set `HA_ENROLL_*` to
+To put Wazuh under HA as well, add memory, set `HA_ENROLL_WAZUH` to
 `yes`, check with `validate-repo.sh`, and run `20-enable-ha.sh` again.
 
 ## Backups

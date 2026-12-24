@@ -14,7 +14,7 @@ check "every docs/NN the texts point to exists" none < <(
 
 declare -A label=([200]=servarr [201]="Home Assistant" [202]=cloud-data [203]=cloud1 [204]=cloud2 [205]=photos
     [206]=Wazuh [207]="AI server" [101]=adguard [102]=caddy [103]=wireguard [104]=kuma [105]=adguard2 [106]=ntfy
-    [107]=forgejo [109]=aiops)
+    [107]=forgejo [109]=aiops [211]=gpu1 [212]=gpu2 [213]=gpu3)
 check "guest placement in docs/00 and docs/06 matches GUEST_NODE" none < <(
     for id in "${!GUEST_NODE[@]}"; do
         [[ $id != 108 ]] || continue

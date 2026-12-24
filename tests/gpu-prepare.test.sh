@@ -15,7 +15,6 @@ touch $G/14/devices/0000:0a:00.0 $G/14/devices/0000:00:01.0
 refute "answering no changes nothing" run n
 refute "no config written" test -e $M
 check "yes reserves the card" run y
-check "and prints the next script" said '16-create-ai-vm.sh'
 check "with the card's ID" grep -q 'ids=10de:1b38$' $M
 check "re-run is fine" run y
 rm $M; touch $G/14/devices/0000:00:01.1

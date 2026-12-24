@@ -139,21 +139,55 @@ create_vm() {
     log "${name}: created and booting"
 }
 
-# find_gpu [address]: PCI address (like 01:00) of this node's NVIDIA card.
+# find_gpu [address]: PCI address of the NVIDIA card in this node, like 01:00.
 find_gpu() {
-    local addr="${1:-${AI_GPU_PCI:-}}" cards
+    local addr="${1:-}" cards
     if [[ -n "$addr" ]]; then
         [[ "$addr" =~ ^[0-9a-f]{2}:[0-9a-f]{2}$ ]] || die "'${addr}' is not a PCI address like 01:00"
-        [[ "$(lspci -ns "$addr" -d 10de:)" ]] || die "no NVIDIA device at ${addr} on $(hostname)"
+        [[ -n "$(lspci -ns "$addr" -d 10de:)" ]] || die "no NVIDIA device at ${addr} on $(hostname)"
         echo "$addr"; return
     fi
     # Display controllers only: 0300 (GTX 960) and 0302 (Tesla cards)
     cards="$(lspci -nd 10de: | awk '$2 ~ /^030[02]:/ {sub(/\.[0-9]+$/, "", $1); print $1}')"
     case "$(grep -c . <<<"$cards" || true)" in
-        0) die "no NVIDIA card in $(hostname) — is this the right node? (P40_NODE / GTX960_NODE in cluster.env)" ;;
+        0) die "no NVIDIA card in $(hostname) — is this the right node?" ;;
         1) echo "$cards" ;;
-        *) die "several NVIDIA cards ($(tr '\n' ' ' <<<"$cards")): set AI_GPU_PCI in cluster.env" ;;
+        *) die "several NVIDIA cards ($(tr '\n' ' ' <<<"$cards")): give the address, e.g. $0 ${cards%%$'\n'*}" ;;
     esac
+}
+
+# find_gpu_id <vendor:device>: address of the card of exactly this type, or nothing.
+find_gpu_id() {
+    local cards
+    cards="$(lspci -nd "$1" | awk '{sub(/\.[0-9]+$/, "", $1); print $1}' | sort -u)"
+    [[ "$(grep -c . <<<"$cards" || true)" -le 1 ]] || die "two cards of type $1 in $(hostname): the scripts plan one per node (docs/16)"
+    echo "$cards"
+}
+
+card_driver() { lspci -ks "$1.0" | sed -n 's/.*Kernel driver in use: //p'; }
+
+# storage_is_rotating <storage>: true if an LVM storage lies on a hard disk.
+# Other kinds count as fine here; the speed test inside the VM has the last word.
+storage_is_rotating() {
+    local vg pv
+    vg="$(awk -v s="$1" '/^[a-z]+: / {on = ($2 == s)} on && $1 == "vgname" {print $2}' /etc/pve/storage.cfg)"
+    [[ -n "$vg" ]] || return 1
+    for pv in $(pvs --noheadings -o pv_name -S "vg_name=${vg}"); do
+        if grep -q 1 <<<"$(lsblk -nso ROTA "$pv")"; then return 0; fi
+    done
+    return 1
+}
+
+# ai_env <regex>: matching lines from the .env of the AI front (VM or LXC), or nothing.
+ai_env() {
+    local node
+    node="$(guest_node "$AI_LXC_ID")"
+    if [[ -n "$node" ]]; then
+        node_ssh "$node" "pct exec $AI_LXC_ID -- grep -E '$1' /opt/ai/.env" 2>/dev/null || true
+    else
+        ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+            -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$CLOUD_USER@$AI_IP" "grep -E '$1' ai/.env" 2>/dev/null || true
+    fi
 }
 
 # ── LXC helpers ──────────────────────────────────────────────────────────

@@ -1,53 +1,63 @@
-# AI server (docs/16): llama.cpp serves the model, Open WebUI is the login and
-# chat page in front of it, Whisper/Piper are the voice for Home Assistant.
-# Deployed by scripts/deploy-guest.sh ai. AI_PROFILE (cluster.env) selects the
-# preset file and, through COMPOSE_FILE in .env, the GPU overlay.
+# The front of the AI server (docs/16): one address for all programs, a login
+# and chat page, voice for Home Assistant, and a small model on the CPU that
+# answers while no GPU worker is up. Deployed by scripts/deploy-guest.sh ai.
 #
 # Access:
-#   llama :8080       API key per client (secrets/llama_keys), aiops uses it
+#   router :8080/1    API key per client (secrets/llama_keys)
+#   router :8404      status page, read-only
 #   Open WebUI :3000  accounts; its /api takes per-user keys
 #   Wyoming :10300/1  no login exists in that protocol; LAN only
 
 services:
+  router: # sends each request to a GPU worker that is ready, see haproxy.cfg
+    image: haproxy:3.2-alpine
+    container_name: router
+    restart: unless-stopped
+    labels: # recreates the container when haproxy.cfg changes
+      config-sum: ${ROUTER_CONFIG_SUM:-}
+    environment:
+      LLAMA_KEY_ROUTER: ${LLAMA_KEY_ROUTER}
+      GPU1_IP: ${GPU1_IP}
+      GPU2_IP: ${GPU2_IP}
+      GPU3_IP: ${GPU3_IP}
+      CPU_LLAMA: llama:8080
+    depends_on:
+      - llama
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+      - "8404:8404"
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+
   llama:
-    # Pinned on purpose: a later build can drop the CUDA 12 variant that these
-    # old cards need. Change it together with docker-compose.gpu.yml (docs/16).
+    # Same version as in docker-compose.gpu.yml; change both together (docs/16).
     image: ghcr.io/ggml-org/llama.cpp:server-b13642
     container_name: llama
     restart: unless-stopped
-    # Compose does not notice a changed preset or key file. This checksum from
-    # bootstrap.sh makes it recreate the container.
-    labels:
+    labels: # recreates the container when the keys change
       config-sum: ${LLAMA_CONFIG_SUM:-}
-    command:
-      - --models-preset
-      - /etc/llama/presets.ini
-      - --models-max
-      - "1"
-      - --api-key-file
-      - /run/secrets/llama_keys
-    ports:
-      - "8080:8080"
+    command: --api-key-file /run/secrets/llama_keys
+    env_file: ./models/cpu.env
     volumes:
       - /mnt/models/gguf:/models:ro
-      - ./presets/${AI_PROFILE}.ini:/etc/llama/presets.ini:ro
       - ./secrets/llama_keys:/run/secrets/llama_keys:ro
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:v0.14.3
     container_name: open-webui
     restart: unless-stopped
     depends_on:
-      - llama
+      - router
     environment:
       ENABLE_OLLAMA_API: "false"
-      OPENAI_API_BASE_URL: http://llama:8080/v1
-      OPENAI_API_KEY: ${LLAMA_KEY_WEBUI}
+      OPENAI_API_BASE_URLS: http://router:8080/v1;http://router:8081/v1
+      OPENAI_API_KEYS: ${LLAMA_KEY_WEBUI};${LLAMA_KEY_WEBUI}
+      # Sends the chat's ID along, so the router can keep a chat on one card.
+      ENABLE_FORWARD_USER_INFO_HEADERS: "true"
+      # Open WebUI would send 32 tools of its own with every message, 10,000 tokens:
+      # minutes of waiting on the CPU, and this model uses tools too eagerly (docs/16).
+      DEFAULT_MODEL_METADATA: '{"capabilities": {"builtin_tools": false}}'
       WEBUI_URL: http://chat.${DOMAIN}
       # Without this, any other page on the home domain can read a user's chats.
       CORS_ALLOW_ORIGIN: http://chat.${DOMAIN};http://${AI_IP}:3000

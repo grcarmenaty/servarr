@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Set up the AI VM (docs/16). Run through scripts/deploy-guest.sh ai, which
-# also reboots the VM and calls this again when it exits with code 75.
-# Safe to re-run; re-run it after changing AI_PROFILE.
+# Set up the AI front ("ai") or a GPU worker ("gpu1", "gpu2", "gpu3"), docs/16.
+# Run through scripts/deploy-guest.sh, which also reboots the VM and calls this
+# again when it exits with code 75. Safe to re-run.
 
 cd "$(dirname "$0")" || exit 1
 source ./guest-lib.sh
@@ -13,12 +13,13 @@ GPU_PACKAGES=(linux-modules-nvidia-580-server-generic nvidia-headless-no-dkms-58
 
 setup_gpu() {
     apt-get install -y -q pciutils
-    lspci -d 10de: | grep -q . || die "AI_PROFILE=${AI_PROFILE} but this VM has no NVIDIA card — on ${AI_PROFILE}'s node run 16-create-ai-vm.sh again"
-    [[ "$(. /etc/os-release && echo "$ID")" == ubuntu ]] || die "the GPU profiles need the Ubuntu VM that 16-create-ai-vm.sh creates"
+    [[ -n "$(lspci -d 10de:)" ]] || die "this VM has no NVIDIA card — run 27-add-p40.sh on its node"
+    [[ "$(. /etc/os-release && echo "$ID")" == ubuntu ]] || die "a GPU worker needs the Ubuntu VM that 27-add-p40.sh creates"
 
-    # 580 is the last driver for these cards. 590 and newer do not know them.
+    # 580 is the last driver for the P40. 590 and newer do not know it, and
+    # neither do the "open" builds of any version.
     cat > /etc/apt/preferences.d/nvidia-580 <<'EOF'
-Package: /nvidia.*-(59[0-9]|[6-9][0-9][0-9])(-|$)/
+Package: /nvidia.*-(59[0-9]|[6-9][0-9][0-9])(-|$)/ /nvidia.*-open(-|$)/
 Pin: release *
 Pin-Priority: -1
 EOF
@@ -48,8 +49,7 @@ EOF
     systemctl restart docker
 
     # The P40 may draw 250 W. This cap costs little speed and much less heat.
-    if [[ "$AI_PROFILE" == p40 ]]; then
-        cat > /etc/systemd/system/gpu-power-limit.service <<'EOF'
+    cat > /etc/systemd/system/gpu-power-limit.service <<'EOF'
 [Unit]
 Description=Limit the GPU to 150 W
 After=multi-user.target
@@ -63,28 +63,54 @@ ExecStart=/usr/bin/nvidia-smi -pl 150
 [Install]
 WantedBy=multi-user.target
 EOF
-        systemctl daemon-reload
-        systemctl enable --now gpu-power-limit.service
-    fi
+    cat > /etc/systemd/system/gpu-guard.service <<EOF
+[Unit]
+Description=Stop the model when the GPU gets too hot
+After=docker.service
+
+[Service]
+ExecStart=/bin/bash "${PWD}/gpu-guard.sh"
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now gpu-power-limit.service gpu-guard.service
+    systemctl restart gpu-guard.service        # in case the script changed
 }
 
 install_docker
-if [[ "$AI_PROFILE" == cpu ]]; then
-    env_set COMPOSE_FILE docker-compose.yml
-else
+if [[ "$GUEST_NAME" == gpu* ]]; then
+    [[ -f "models/${GPU_MODEL}.env" ]] || die "GPU_MODELS has '${GPU_MODEL}' for ${GUEST_NAME}, but there is no models/${GPU_MODEL}.env"
+    env_set AI_ROLE gpu
+    env_set COMPOSE_FILE docker-compose.gpu.yml
+    model="$GPU_MODEL"
     setup_gpu
-    env_set COMPOSE_FILE docker-compose.yml:docker-compose.gpu.yml
+else
+    env_set AI_ROLE front
+    env_set COMPOSE_FILE docker-compose.yml
+    model=local-main
+    # The workers get these from here (deploy-guest.sh), so they are made once.
+    for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY; do env_secret "$key" 48; done
 fi
 
 setup_data_disk /mnt/models
 mkdir -p /mnt/models/{gguf,whisper,piper} /opt/ai/open-webui
 chown "$LOGIN_USER:$LOGIN_USER" /mnt/models/gguf
 
-for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS WEBUI_SECRET_KEY; do env_secret "$key" 48; done
 install -d -m 700 secrets
-printf '%s\n' "$(env_get LLAMA_KEY_WEBUI)" "$(env_get LLAMA_KEY_AIOPS)" "$(env_get LLAMA_KEY_HASS)" > secrets/llama_keys
+for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER; do
+    [[ "$(env_get "$key")" =~ ^[0-9a-f]{48}$ ]] || die "${key} is missing in .env — deploy the AI front again, then this worker"
+    env_get "$key"
+done > secrets/llama_keys
 chmod 600 secrets/llama_keys
-env_set LLAMA_CONFIG_SUM "$(cat "presets/${AI_PROFILE}.ini" secrets/llama_keys | sha256sum | cut -c1-16)"
+env_set LLAMA_CONFIG_SUM "$(sha256sum < secrets/llama_keys | cut -c1-16)"
+env_set ROUTER_CONFIG_SUM "$(sha256sum < haproxy.cfg | cut -c1-16)"
 
-bash fetch-models.sh local-main
+bash fetch-models.sh "$model"
+if [[ "$GUEST_NAME" == gpu* && "$model" != local-dense ]]; then
+    log "Can this disk keep up with the model's lookup table?"
+    python3 table-speed.py /mnt/models/gguf || warn "see 'The disk under the lookup table' in docs/16"
+fi
 log "Bootstrap done"

@@ -35,8 +35,8 @@ The analysis can still be plainly false. In that same test the 4B model wrote "I
 started it for you", when nothing had been started. After a change to its instructions
 it did not repeat that in three runs, but in one it blamed a failed disk on a
 stopped DNS server. Trust the findings and `/var/log/aiops-actions.jsonl`. With the
-`cpu` and `gtx960` profiles, take the analysis as a summary, not as a diagnosis. The
-larger model for the P40 should do better, but that has not been tested.
+small model on the CPU, take the analysis as a summary, not as a diagnosis. The
+larger model on a P40 should do better, but that has not been tested.
 
 ## Phase 1: read-only (start here)
 

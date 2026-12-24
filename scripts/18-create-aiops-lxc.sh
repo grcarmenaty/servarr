@@ -50,6 +50,11 @@ forgejo = ${CORE_LXC_IDS[6]} http://${CORE_LXC_IPS[6]}:3000/
 nextcloud1 = ${CLOUD_APP_VMIDS[0]} http://${CLOUD_APP_IPS[0]}:8080/status.php
 nextcloud2 = ${CLOUD_APP_VMIDS[1]} http://${CLOUD_APP_IPS[1]}:8080/status.php
 jellyfin = ${SERVARR_VMID} http://${SERVARR_IP}:8096/health"
+for i in "${!GPU_VMIDS[@]}"; do          # only the workers that exist by now
+    if [[ -n "$(guest_conf "${GPU_VMIDS[$i]}")" ]]; then
+        services+=$'\n'"${GPU_NAMES[$i]} = ${GPU_VMIDS[$i]} http://${GPU_IPS[$i]}:8080/health"
+    fi
+done
 python3 - "$work/aiops.conf" "${REPO_DIR}/aiops/aiops.conf.example" \
     "@NODE_IPS@=${NODE_IPS[*]}" "@AI_IP@=${AI_IP}" "@NTFY_IP@=${CORE_LXC_IPS[5]}" "@BACKUP_STORAGE@=${b}" \
     "@SERVICES@=${services}" "@ALLOWED_GUESTS@=${AIOPS_ALLOWED_GUESTS}" \
@@ -95,14 +100,7 @@ if [[ -n "$ntfy_node" ]] && node_ssh "$ntfy_node" "pct exec $ntfy_id -- cat /roo
 else
     warn "no ntfy token: run 11-create-core-lxcs.sh for ntfy, then this script again. Until then nothing reaches your phone"
 fi
-get_key="sed -n 's/^LLAMA_KEY_AIOPS=//p'"
-ai_node="$(guest_node "$AI_LXC_ID")"
-if [[ -n "$ai_node" ]]; then
-    node_ssh "$ai_node" "pct exec $AI_LXC_ID -- $get_key /opt/ai/.env" > "$work/model" 2>/dev/null || true
-else
-    ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
-        -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$CLOUD_USER@$AI_IP" "$get_key ai/.env" > "$work/model" 2>/dev/null || true
-fi
+ai_env '^LLAMA_KEY_AIOPS=' | cut -d= -f2 > "$work/model"
 if [[ -s "$work/model" ]]; then
     put "$work/model" /etc/aiops/model.key; in_ct chown aiops:aiops /etc/aiops/model.key
 else

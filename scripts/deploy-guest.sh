@@ -4,8 +4,9 @@
 # a changed compose file or cluster.env value.
 #
 #   bash deploy-guest.sh servarr | cloud-data | cloud1 | cloud2 | photos | wazuh | ai
+#                        gpu1 | gpu2 | gpu3   (27-add-p40.sh does this for you)
 #
-# Order: cloud-data → cloud1 → cloud2. The rest are independent.
+# Order: cloud-data → cloud1 → cloud2, and ai → gpu1..3. The rest are independent.
 
 source "$(dirname "$0")/lib.sh"
 require_root
@@ -20,7 +21,13 @@ case "$TARGET" in
     photos)     SRC=photos;     DEST=photos;     HOST="$CLOUD_USER@$PHOTOS_IP" ;;
     wazuh)      SRC=wazuh;      DEST=wazuh;      HOST="$CLOUD_USER@$WAZUH_IP" ;;
     ai)         SRC=ai;         DEST=ai;         HOST="$CLOUD_USER@$AI_IP" ;;
-    *) die "usage: $0 servarr|cloud-data|cloud1|cloud2|photos|wazuh|ai" ;;
+    *)  # a GPU worker?
+        for i in "${!GPU_NAMES[@]}"; do
+            if [[ "$TARGET" == "${GPU_NAMES[$i]}" ]]; then
+                SRC=ai; DEST=ai; HOST="$CLOUD_USER@${GPU_IPS[$i]}"; GPU_MODEL="${GPU_MODELS[$i]}"
+            fi
+        done
+        [[ -n "${GPU_MODEL:-}" ]] || die "usage: $0 servarr|cloud-data|cloud1|cloud2|photos|wazuh|ai|${GPU_NAMES[*]}" ;;
 esac
 [[ -d "${REPO_DIR}/${SRC}" ]] || die "${REPO_DIR}/${SRC} not found — copy the whole repo to this node, not only scripts/"
 
@@ -49,7 +56,10 @@ CLOUDDATA_IP=${CLOUDDATA_IP}
 CLOUD1_IP=${CLOUD_APP_IPS[0]}
 CLOUD2_IP=${CLOUD_APP_IPS[1]}
 AI_IP=${AI_IP}
-AI_PROFILE=${AI_PROFILE}
+GPU1_IP=${GPU_IPS[0]}
+GPU2_IP=${GPU_IPS[1]}
+GPU3_IP=${GPU_IPS[2]}
+GPU_MODEL=${GPU_MODEL:-}
 AIOPS_IP=${AIOPS_IP}
 WAZUH_VERSION=${WAZUH_VERSION}
 GUEST_NAME=${TARGET}
@@ -67,6 +77,10 @@ shared_secrets() {
 
 SHARED=""
 case "$TARGET" in cloud1|cloud2) SHARED="$(shared_secrets)" ;; esac
+if [[ -n "${GPU_MODEL:-}" ]]; then      # a worker accepts the same API keys as the front
+    SHARED="$(ai_env '^LLAMA_KEY_[A-Z]+=')"
+    [[ "$SHARED" == *LLAMA_KEY_ROUTER=* ]] || die "cannot read the API keys from the AI server — run: $0 ai"
+fi
 if [[ "$TARGET" == cloud2 ]]; then
     curl -fsS -m 10 "http://${CLOUD_APP_IPS[0]}:8080/status.php" | grep -q '"installed":true' \
         || die "cloud1 has not finished installing Nextcloud yet (http://${CLOUD_APP_IPS[0]}:8080) — wait, then retry"

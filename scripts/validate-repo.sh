@@ -58,16 +58,11 @@ done < <(grep -rohE '@[A-Z0-9_]+@' scripts/core aiops 2>/dev/null | grep -vx '@T
 [[ $n -eq 0 ]] && ok "every @TOKEN@ is filled in by a script"
 
 echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
-plan="$(mktemp -d)"; trap 'rm -rf "$plan"' EXIT
-for profile in cpu gtx960 p40; do
     ( set -e
-      for f in cluster.env cluster.local.env; do
-          if [[ -f "scripts/$f" ]]; then sed "s/^AI_PROFILE=.*/AI_PROFILE=${profile}/" "scripts/$f" > "$plan/$f"; fi
-      done
+      # shellcheck source=cluster.env
+      source scripts/cluster.env
       # shellcheck source=/dev/null
-      source "$plan/cluster.env"
-      # shellcheck source=/dev/null
-      if [[ -f "$plan/cluster.local.env" ]]; then source "$plan/cluster.local.env"; fi
+      if [[ -f scripts/cluster.local.env ]]; then source scripts/cluster.local.env; fi
       echo "nodes ${NODE_NAMES[*]}"; echo "osd ${OSD_MEMORY_TARGET:-4294967296}"
       g() { echo "guest $1 $2 $3 $4 ${GUEST_NODE[$1]:-NONE} $5"; }   # id name ip mem node disks
       for i in "${!CORE_LXC_NAMES[@]}"; do g "${CORE_LXC_IDS[$i]}" "${CORE_LXC_NAMES[$i]}" "${CORE_LXC_IPS[$i]}" "${CORE_LXC_MEM[$i]}" "$CORE_LXC_DISK_GB"; done
@@ -79,49 +74,54 @@ for profile in cpu gtx960 p40; do
       g "$PHOTOS_VMID" photos "$PHOTOS_IP" "$PHOTOS_MEMORY_MB" $((PHOTOS_ROOT_GB + PHOTOS_DATA_GB))
       g "$WAZUH_VMID" wazuh "$WAZUH_IP" "$WAZUH_MEMORY_MB" $((WAZUH_ROOT_GB + WAZUH_DATA_GB))
       g "$AI_VMID" ai "$AI_IP" "$AI_MEMORY_MB" $((AI_ROOT_GB + AI_DATA_GB))
+      # Models live on GPU_STORAGE; only the system disk is on Ceph.
+      onceph=0; if [[ "$GPU_STORAGE" == "$VM_POOL" || "$GPU_STORAGE" == "$MEDIA_POOL" ]]; then onceph=$GPU_MODELS_GB; fi
+      for i in "${!GPU_VMIDS[@]}"; do echo "worker ${GPU_VMIDS[$i]} ${GPU_NAMES[$i]} ${GPU_IPS[$i]} $GPU_MEMORY_MB ${GUEST_NODE[${GPU_VMIDS[$i]}]:-NONE} $((GPU_ROOT_GB + 1 + onceph))"; done
       for i in "${!NODE_IPS[@]}"; do echo "ip ${NODE_NAMES[$i]} ${NODE_IPS[$i]}"; done
       out=(); if [[ "$HA_ENROLL_WAZUH" != yes ]]; then out+=("$WAZUH_VMID"); fi
-      if [[ "$HA_ENROLL_AI" != yes || "$AI_PROFILE" != cpu ]]; then out+=("$AI_VMID"); fi   # a card pins the VM
+      if [[ "$HA_ENROLL_AI" != yes ]]; then out+=("$AI_VMID"); fi
       echo "optout ${out[*]}"
     ) | python3 -c '
-import sys
-P = sys.argv[1]; pinned = {"p40", "gtx960"}
-G, ips, err = [], {}, 0
+import itertools, sys
+G, W, ips, err = [], [], {}, 0
 for l in sys.stdin:
     k, *v = l.split()
     if k == "nodes": nodes = v
     elif k == "osd": osd = int(v[0]) / 2**30
-    elif k == "guest": G.append((int(v[0]), v[1], v[2], int(v[3]) / 1024, v[4], int(v[5]))); ips.setdefault(v[2], []).append(v[1])
+    elif k in ("guest", "worker"):
+        (G if k == "guest" else W).append((int(v[0]), v[1], v[2], int(v[3]) / 1024, v[4], int(v[5]))); ips.setdefault(v[2], []).append(v[1])
     elif k == "ip": ips.setdefault(v[1], []).append(v[0])
     elif k == "optout": opt = set(map(int, v))
 def bad(m):
-    global err; err = 1; print(f"  \033[1;31mFAIL\033[0m {P}: {m}")
+    global err; err = 1; print(f"  \033[1;31mFAIL\033[0m {m}")
+def ok(m): print(f"  \033[1;32mok\033[0m   {m}")
 for ip, who in ips.items():
     if len(who) > 1: bad(f"{ip} is used by {who}")
-if len({g[0] for g in G}) != len(G): bad("a guest ID is used twice")
+if len({g[0] for g in G + W}) != len(G + W): bad("a guest ID is used twice")
+if set(g[4] for g in G + W) - set(nodes): bad("a guest has no valid node in GUEST_NODE"); sys.exit(1)
+if len({w[4] for w in W}) != len(W): bad("two GPU workers are planned for one node")
 # 62 GB visible of 64, 5 OSDs, 3.5 GB for Proxmox, Ceph mon/mgr/mds and cache
 free = 62 - 5 * osd - 3.5
-use = {n: sum(g[3] for g in G if g[4] == n) for n in nodes}
-if set(g[4] for g in G) - set(nodes): bad("a guest has no valid node in GUEST_NODE")
-for n in nodes:
-    if use[n] > free: bad(f"{n} needs {use[n]:.1f} GB for guests but has {free:.1f}")
-worst = []
-for dead in nodes:
-    room = {n: free - use[n] for n in nodes if n != dead}
-    lost = sorted((g[3] for g in G if g[4] == dead and g[0] not in opt), reverse=True)
-    for m in lost:                       # biggest first, into the emptiest node
-        n = max(room, key=room.get)
-        room[n] -= m
-    low = min(room.values()); worst.append((low, dead))
-    if low < 0: bad(f"losing {dead}: the HA guests do not fit, {-low:.1f} GB short")
-disk = sum(g[5] for g in G) * 2**30 / 1e12
+# Cards can arrive in any order: check every combination of nodes that have one.
+for r in range(len(W) + 1):
+    low, fits = (99, ""), True
+    for have in itertools.combinations(W, r):
+        where = "+".join(w[4] for w in have) or "none"
+        use = {n: sum(g[3] for g in G + list(have) if g[4] == n) for n in nodes}
+        for n in nodes:
+            if use[n] > free: bad(f"P40 in {where}: {n} needs {use[n]:.1f} GB for guests but has {free:.1f}"); fits = False
+        for dead in nodes:                   # a worker dies with its node, the HA guests move
+            room = {n: free - use[n] for n in nodes if n != dead}
+            for m in sorted((g[3] for g in G if g[4] == dead and g[0] not in opt), reverse=True):
+                n = max(room, key=room.get); room[n] -= m      # biggest first, into the emptiest node
+            low = min(low, (min(room.values()), f"P40 in {where}, {dead} lost"))
+    if low[0] < 0: bad(f"{r} cards: the HA guests do not fit, {-low[0]:.1f} GB short ({low[1]})")
+    elif fits: ok(f"{r} x P40, in any combination of nodes: fits; in the worst case {low[0]:.1f} GB stay free ({low[1]})")
+disk = sum(g[5] for g in G + W) * 2**30 / 1e12
 safe = 9 * 0.55
 if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, safe capacity is {safe:.2f} TB")
-if not err:
-    use_s = ", ".join(f"{n} {use[n]:.1f}" for n in nodes); low, dead = min(worst)
-    print(f"  \033[1;32mok\033[0m   AI_PROFILE={P}: GB per node {use_s} of {free:.1f}; worst node loss ({dead}) leaves {low:.1f} GB; disks {disk:.1f} of {safe:.2f} TB")
-sys.exit(err)' "$profile" || fail=1
-done
+else: ok(f"disks {disk:.1f} of {safe:.2f} TB on Ceph, with all three workers")
+sys.exit(err)' || fail=1
 
 echo
 if [[ $fail -eq 0 ]]; then echo -e "\e[1;32mALL CHECKS PASSED\e[0m"; else echo -e "\e[1;31mCHECKS FAILED\e[0m"; exit 1; fi

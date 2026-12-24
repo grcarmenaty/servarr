@@ -70,11 +70,10 @@ The size fields in the same *Options* window, and our values:
 | `minfree` | space left unallocated in the VG (snapshots/growth) | default |
 | `maxvz` | max size of the `data` LV → the `local-lvm` storage | default |
 
-Note on `maxvz`/`local-lvm`: guests live on Ceph, so `local-lvm` will
-sit essentially unused. That's fine (it costs nothing until written).
-Setting `maxvz: 0` skips creating it entirely — legitimate, but then
-delete the `local-lvm` storage entry in the UI to avoid a permanently
-"unknown" storage; leaving the default is simpler.
+Note on `maxvz`/`local-lvm`: guests live on Ceph, so `local-lvm` stays
+empty at first. **Keep it**: the models of a Tesla P40 go there later
+(docs/18), 80 GB per card. That is also a reason to make an SSD the system
+disk.
 
 ### 3. Localization
 

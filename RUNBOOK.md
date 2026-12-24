@@ -15,7 +15,7 @@ Least proven, so go slowly and check the result before you repeat the step:
 | 6 | the first encrypted Ceph disk | `ceph osd tree` shows it `up`; reboot that node once and look again |
 | 9 | the shared Nextcloud folder | in cloud1: `mount \| grep nextcloud`; then reboot cloud1 once and log in |
 | 10 | failover | the drill there |
-| 14 | the Tesla P40 | the measurements in docs/16 |
+| 14 | the Tesla P40 cards | the tests in docs/18 |
 
 **Where commands run**
 
@@ -68,7 +68,8 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
 |---------|-------|
 | SVM (virtualisation) | on |
 | IOMMU | on |
-| Above 4G Decoding | on (needed later for the Tesla P40) |
+| Above 4G Decoding | on (needed later for a Tesla P40) |
+| CSM (legacy boot) | off, so that Proxmox installs in UEFI mode |
 | Secure Boot | off |
 | SATA mode | AHCI |
 | Restore after power loss | on |
@@ -112,7 +113,9 @@ cd /root/servarr/scripts && bash 01-post-install.sh
 Reboot each node afterwards: the update usually brings a new kernel.
 
 **Checkpoint 3**, *each node*: `apt update` shows no 401 error,
-`getent hosts node1 node2 node3` finds all three, `chronyc tracking` says *Normal*.
+`getent hosts node1 node2 node3` finds all three, `chronyc tracking` says *Normal*, and
+`ls /sys/firmware/efi` shows files. If it does not exist, the node starts in legacy mode:
+switch CSM off and install it again now, or it can never hold a Tesla P40.
 
 ## Phase 4: 10 GbE mesh
 
@@ -223,7 +226,7 @@ bash deploy-guest.sh wazuh
 bash deploy-guest.sh ai
 ```
 
-The AI server runs on the CPU for now. The GTX 960 would gain little (docs/16).
+The AI server runs on the CPU for now. The GTX 960 is not used for it (docs/16).
 
 ### First-run steps
 
@@ -309,15 +312,22 @@ The restored VMs do not know the SSH keys of the new nodes: log in from your PC 
 the lines of a node's `/root/.ssh/authorized_keys` to theirs, or `deploy-guest.sh` cannot
 get in.
 VMs 200, 206 and 207 come back *without* their data disk, which is not in the backup.
-Make 206 and 207 new instead (Phase 9). Give VM 200 a new empty disk before you start it,
-then let the deploy format it. Settings and passwords are back; the media is not. (This
-order is worked out from the scripts and has not been tried on a real VM.)
+Make 206 new instead (Phase 9). Give 200 and 207 a new empty disk before you start them, then
+let the deploy format it. Settings, passwords and AI chats are back; the media is not, and
+the AI model is downloaded again. (This order is worked out from the scripts and has not
+been tried on a real VM.)
 
 ```bash
 qm set 200 --scsi1 vm-pool:2500,discard=on,iothread=1,backup=0
 qm start 200
 bash deploy-guest.sh servarr
+
+qm set 207 --scsi1 vm-pool:50,discard=on,iothread=1,backup=0
+qm start 207
+bash deploy-guest.sh ai
 ```
+
+The GPU workers (211–213) hold nothing: run `27-add-p40.sh` on their nodes (docs/18).
 
 **Checkpoint 11**: a restored guest booted, and its backup came from outside the
 cluster.
@@ -355,11 +365,27 @@ bash 20-enable-ha.sh
 **Checkpoint 13**: the self-test at the end says `ok` three times, and your phone
 got the test message.
 
-## Phase 14: When the Tesla P40 arrives
+## Phase 14: When a Tesla P40 arrives
 
-docs/16, *When the Tesla P40 arrives*. In short: check power, cooling and slot,
-set `AI_PROFILE="p40"` and `P40_NODE`, copy the repo to the nodes, run script `26` on
-that node and reboot it, then script `16` there and `deploy-guest.sh ai`.
+Up to three, one per node, in any order. **Now**, on *each node*, see whether it is ready
+(this changes nothing and needs no card):
+
+```bash
+bash 27-add-p40.sh --check
+```
+
+Then buy power supplies, cables and fans with the table in docs/18.
+
+**On the day**: follow *A card arrives* in docs/18. The core of it, on the node that
+holds the card:
+
+```bash
+bash 27-add-p40.sh                   # reserves the card, asks for a reboot
+bash 27-add-p40.sh                   # after the reboot: creates and starts the worker
+```
+
+**Checkpoint 14**: the worker is green on `http://10.0.0.27:8404`, and
+`measure.py 30` in its VM ends with `ok`.
 
 ---
 

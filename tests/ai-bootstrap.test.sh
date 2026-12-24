@@ -1,48 +1,72 @@
 #!/usr/bin/env bash
-# ai/bootstrap.sh: driver install, one reboot, no reboot loop, profiles.
+# ai/bootstrap.sh: the front, and a GPU worker with driver, reboot and heat guard.
 source /repo/tests/lib.sh
 useradd -m cloud; cd /root/servarr/ai || exit 1; cp ../scripts/guest-lib.sh .
 sed -i 's/^ID=.*/ID=ubuntu/' /etc/os-release
 mkdir -p /proc-fake /var/lib /etc/apt/preferences.d; echo boot1 > /tmp/boot
 sed -i 's#/proc/sys/kernel/random/boot_id#/tmp/boot#g' bootstrap.sh
 printf '#!/bin/sh\necho "fetch $*" >> $CALLS\n' > fetch-models.sh
-site() { printf 'DOMAIN=home.lan\nTIMEZONE=Europe/Madrid\nAI_PROFILE=%s\n' "$1" > site.env; }
-for c in docker timedatectl cloud-init nvidia-ctk mountpoint blkid usermod; do ln -sf _record /tmp/stubs/$c; done
+site() { printf 'DOMAIN=home.lan\nTIMEZONE=Europe/Madrid\nGPU_MODEL=%s\nGUEST_NAME=%s\n' "${2:-}" "$1" > site.env; }
+for c in python3 docker timedatectl cloud-init nvidia-ctk mountpoint blkid usermod; do ln -sf _record /tmp/stubs/$c; done
 printf '#!/bin/sh\n[ -e /tmp/driver-works ] && echo "Tesla P40, 24576 MiB, 580"\n' > /tmp/stubs/nvidia-smi
 chmod +x /tmp/stubs/*; touch /etc/fstab; mknod /tmp/blk b 7 99 2>/dev/null
 export SUDO_USER=cloud OUT_blkid=uuid1 DATA_DISK=/tmp/blk
 boot() { bash bootstrap.sh; }
 
-site cpu
-check "cpu profile" boot
-check "no GPU overlay" grep -qx COMPOSE_FILE=docker-compose.yml .env
-check "three keys for three clients" test "$(sort -u secrets/llama_keys | grep -cE '^[0-9a-f]{48}$')" -eq 3
+site ai
+check "the front" boot
+check "it runs the front's stack" grep -qx COMPOSE_FILE=docker-compose.yml .env
+check "a key for each of the four clients" test "$(sort -u secrets/llama_keys | grep -cE '^[0-9a-f]{48}$')" -eq 4
+check "the router's key is one of them" grep -qxF "$(sed -n 's/^LLAMA_KEY_ROUTER=//p' .env)" secrets/llama_keys
 check "keys are private" test "$(stat -c %a secrets/llama_keys)" = 600
 check "fetches the model" called 'fetch local-main'
 k="$(cat secrets/llama_keys)"
-sum() { grep '^LLAMA_CONFIG_SUM=' .env; }
+sum() { grep '^ROUTER_CONFIG_SUM=' .env; }
 s1="$(sum)"; boot >/dev/null 2>&1
-check "same preset, same checksum: the model server keeps running" test "$(sum)" = "$s1"
-echo '; edited' >> presets/cpu.ini; boot >/dev/null 2>&1
-check "an edited preset changes it, so compose restarts the server" test "$(sum)" != "$s1"
-check "compose uses the checksum" grep -q 'LLAMA_CONFIG_SUM' docker-compose.yml
+check "same settings, same checksum: nothing restarts" test "$(sum)" = "$s1"
+echo '# edited' >> haproxy.cfg; boot >/dev/null 2>&1
+check "an edited router config restarts the router" test "$(sum)" != "$s1"
+check "compose uses the checksums" test "$(grep -c '_CONFIG_SUM' docker-compose.yml)" -eq 2
+keys="$(grep '^LLAMA_KEY_' .env)"
 
-site p40
-refute "p40 without a card stops" boot
-check "and says what to run" said 16-create-ai-vm
+rm .env; site gpu2 local-main
+refute "a worker without a card stops" boot
+check "and says what to run" said 27-add-p40
 export FAKE_GPU=p40
 boot >/dev/null 2>&1; rc=$?
 check "asks for a reboot after the driver" test $rc -eq 75
 check "installed the 580 packages" called 'install.*linux-modules-nvidia-580-server-generic'
-pin="$(sed -n 's#^Package: /\(.*\)/$#\1#p' /etc/apt/preferences.d/nvidia-580)"
+pin="$(sed -n 's#^Package: /\([^ ]*\)/ .*#\1#p' /etc/apt/preferences.d/nvidia-580)"
+check "open drivers, which do not know the P40, are blocked" grep -q 'nvidia\.\*-open' /etc/apt/preferences.d/nvidia-580
 check "the pin blocks newer drivers" bash -c "printf '%s\n' nvidia-utils-590-server libnvidia-gl-615 | grep -cE '$pin' | grep -qx 2"
 refute "but not our own, whose name also holds a 6.8 kernel" bash -c "echo linux-modules-nvidia-580-server-6.8.0-163-generic | grep -E '$pin'"
 echo boot2 > /tmp/boot; boot > /tmp/out 2>&1; rc=$?
 check "driver still dead after the reboot: stops, no loop" test $rc -eq 1
 touch /tmp/driver-works
-check "driver works: finishes" boot
-check "GPU overlay is on for every compose command" grep -qx COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml .env
+refute "driver works, but no keys from the front: stops" boot
+check "and says so" said 'deploy the AI front'
+echo "$keys" >> site.env
+check "with the keys: finishes" boot
+check "it runs only the model server" grep -qx COMPOSE_FILE=docker-compose.gpu.yml .env
+check "it tests the disk under the lookup table" called 'python3 table-speed.py'
+site gpu2 nonsense; echo "$keys" >> site.env
+refute "an unknown model stops" boot
+site gpu2 local-dense; echo "$keys" >> site.env; : > "$CALLS"
+check "the dense model" boot
+check "is fetched" called 'fetch local-dense'
+refute "and needs no disk test" called table-speed
 check "power limit service" grep -q 'nvidia-smi -pl 150' /etc/systemd/system/gpu-power-limit.service
 check "the limit survives a restart of the model server" grep -q 'nvidia-smi -pm 1' /etc/systemd/system/gpu-power-limit.service
 check "same keys as before" test "$(cat secrets/llama_keys)" = "$k"
+
+# ── heat guard ────────────────────────────────────────────────────────────
+printf '#!/bin/sh\ncat /tmp/temp\n' > /tmp/stubs/nvidia-smi; : > "$CALLS"
+export FLAG=/tmp/guard PAUSE=0.1
+guard() { echo "$1" > /tmp/temp; timeout 0.6 bash gpu-guard.sh >/tmp/g.out 2>&1; true; }
+guard 70; refute "70 C: nothing happens" called compose
+guard 90; check "90 C: stops the model" called 'docker compose stop'
+check "once" test "$(grep -c 'compose stop' "$CALLS")" -eq 1
+guard 75; refute "75 C: stays off" called 'compose start'
+guard 60; check "60 C: starts it again" called 'docker compose start'
+: > "$CALLS"; guard "N/A"; refute "an unreadable temperature changes nothing" called compose
 finish

@@ -1,11 +1,22 @@
-# GPU overlay, for AI_PROFILE=p40 and gtx960. bootstrap.sh adds it to
-# COMPOSE_FILE in .env, so plain "docker compose ..." always includes it.
+# A GPU worker (docs/16): one model on one card, nothing else. No accounts and no
+# data live here. Deployed by scripts/27-add-p40.sh, or deploy-guest.sh gpu1.
 #
-# Must stay on the CUDA 12 variant: the CUDA 13 images do not support Pascal
-# (P40) or Maxwell (GTX 960).
+# Must stay on the CUDA 12 variant: the CUDA 13 images do not support the P40.
+# Same version as in docker-compose.yml; change both together.
 services:
   llama:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b13642
+    container_name: llama
+    restart: unless-stopped
+    labels: # recreates the container when the keys change
+      config-sum: ${LLAMA_CONFIG_SUM:-}
+    command: --api-key-file /run/secrets/llama_keys
+    env_file: ./models/${GPU_MODEL}.env
+    ports:
+      - "8080:8080"
+    volumes:
+      - /mnt/models/gguf:/models:ro
+      - ./secrets/llama_keys:/run/secrets/llama_keys:ro
     deploy:
       resources:
         reservations:

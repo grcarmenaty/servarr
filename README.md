@@ -17,11 +17,11 @@ forty services on top.
 | Media | Jellyfin, requests, automated downloads through a VPN, audiobooks, books, games |
 | Personal cloud | Nextcloud on two servers, photos, documents, finances, recipes, wiki, chat |
 | Home | Home Assistant, ad blocking, VPN access from outside, one start page |
-| AI | a private assistant and voice on your own hardware, ready for a Tesla P40 |
+| AI | a private assistant and voice on your own hardware, ready for up to three Tesla P40 cards |
 | Upkeep | alerts, a daily report by the local AI with fixes you approve, monitoring, backups |
 
-If one machine fails, its services start again on the other two. The AI server and
-Wazuh wait for their machine to return, unless you add memory (docs/06).
+If one machine fails, its services start again on the other two. Only Wazuh
+waits for its machine to return, unless you add memory (docs/06).
 
 ```
                   router 10.0.0.254
@@ -44,7 +44,7 @@ Wazuh wait for their machine to return, unless you add memory (docs/06).
 | `docs/12` | every program used, with licence and links |
 | `docs/13`–`14` | security, monitoring, Wazuh |
 | `docs/15` | desktops on demand |
-| `docs/16`–`17` | the AI server; AI-led maintenance |
+| `docs/16`–`18` | the AI server; AI-led maintenance; adding Tesla P40 cards |
 | `scripts/cluster.env` | **all settings.** Private ones go in `cluster.local.env` |
 | `scripts/` | run on the nodes, numbered in order; `deploy-guest.sh` installs a stack in its VM |
 | `servarr/ cloud/ photos/ wazuh/ ai/` | what runs inside each VM |

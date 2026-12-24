@@ -12,13 +12,13 @@ PIPER_VERSION=2.5.7
 log() { echo -e "\e[1;32m==>\e[0m $*"; }
 
 apt-get update -q
-apt-get install -y -q curl ca-certificates openssl ffmpeg libgomp1 unattended-upgrades
+apt-get install -y -q curl ca-certificates openssl ffmpeg libgomp1 haproxy unattended-upgrades
 
 APP=/opt/ai
 mkdir -p "$APP/secrets" /mnt/models/{gguf,whisper,piper}
 tar -C "$APP" -xf /root/ai.tar
-[[ -f "$APP/.env" ]] || (umask 077; echo "AI_PROFILE=cpu" > "$APP/.env")
-for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS WEBUI_SECRET_KEY; do
+[[ -f "$APP/.env" ]] || (umask 077; echo "AI_ROLE=front" > "$APP/.env")
+for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY; do
     grep -q "^$key=" "$APP/.env" || echo "$key=$(openssl rand -hex 24)" >> "$APP/.env"
 done
 id -u llama >/dev/null 2>&1 || useradd --system --home-dir "$APP" --shell /usr/sbin/nologin llama
@@ -36,26 +36,39 @@ if [[ ! -x "$APP/llama-$LLAMA_BUILD/llama-server" ]]; then
     chmod 755 "$APP/llama-$LLAMA_BUILD"
     rm -rf "$tmp"
 fi
-sed 's|= /models/|= /mnt/models/gguf/|' "$APP/presets/cpu.ini" > "$APP/presets.ini"
+sed 's|=/models/|=/mnt/models/gguf/|' "$APP/models/cpu.env" > "$APP/llama.env"
 sed -n 's/^LLAMA_KEY_[A-Z]*=//p' "$APP/.env" > "$APP/secrets/llama_keys"
 chown -R llama:llama "$APP/secrets"
 chmod 700 "$APP/secrets"
 (cd "$APP" && bash fetch-models.sh local-main)
 cat > /etc/systemd/system/llama.service <<EOF
 [Unit]
-Description=llama.cpp model server
+Description=llama.cpp model server (the small model on the CPU)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=llama
-ExecStart=$APP/llama-$LLAMA_BUILD/llama-server --host 0.0.0.0 --port 8080 --models-preset $APP/presets.ini --models-max 1 --api-key-file $APP/secrets/llama_keys
+EnvironmentFile=$APP/llama.env
+ExecStart=$APP/llama-$LLAMA_BUILD/llama-server --host 127.0.0.1 --port 8090 --api-key-file $APP/secrets/llama_keys
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# ── the router: sends requests to a GPU worker that is ready, see haproxy.cfg ──
+(umask 077; cat > /etc/default/haproxy <<EOF
+LLAMA_KEY_ROUTER=$(sed -n 's/^LLAMA_KEY_ROUTER=//p' "$APP/.env")
+GPU1_IP=@GPU1_IP@
+GPU2_IP=@GPU2_IP@
+GPU3_IP=@GPU3_IP@
+CPU_LLAMA=127.0.0.1:8090
+EOF
+)
+(set -a; . /etc/default/haproxy; haproxy -c -q -f "$APP/haproxy.cfg")
+install -m 644 "$APP/haproxy.cfg" /etc/haproxy/haproxy.cfg
 
 # ── Python programs: uv brings Python 3.12, Open WebUI does not run on 3.13 ──
 if ! command -v uv >/dev/null; then
@@ -77,12 +90,15 @@ mkdir -p "$APP/open-webui/data"
 chown -R webui:webui "$APP/open-webui/data"
 chown -R wyoming:wyoming /mnt/models/whisper /mnt/models/piper
 
+webui_key="$(sed -n 's/^LLAMA_KEY_WEBUI=//p' "$APP/.env")"
 (umask 077; cat > "$APP/open-webui.env" <<EOF
 DATA_DIR=$APP/open-webui/data
 HF_HOME=$APP/open-webui/data/cache/embedding/models
 ENABLE_OLLAMA_API=false
-OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1
-OPENAI_API_KEY=$(sed -n 's/^LLAMA_KEY_WEBUI=//p' "$APP/.env")
+OPENAI_API_BASE_URLS=http://127.0.0.1:8080/v1;http://127.0.0.1:8081/v1
+OPENAI_API_KEYS=$webui_key;$webui_key
+ENABLE_FORWARD_USER_INFO_HEADERS=true
+DEFAULT_MODEL_METADATA='{"capabilities": {"builtin_tools": false}}'
 WEBUI_SECRET_KEY=$(sed -n 's/^WEBUI_SECRET_KEY=//p' "$APP/.env")
 WEBUI_URL=http://chat.@DOMAIN@
 CORS_ALLOW_ORIGIN=http://chat.@DOMAIN@;http://@AI_IP@:3000
@@ -114,8 +130,8 @@ WorkingDirectory=$APP/open-webui/data"
 unit whisper wyoming "$APP/whisper/venv/bin/wyoming-faster-whisper --uri tcp://0.0.0.0:10300 --model small-int8 --language es --data-dir /mnt/models/whisper --download-dir /mnt/models/whisper"
 unit piper wyoming "$APP/piper/venv/bin/wyoming-piper --uri tcp://0.0.0.0:10301 --voice es_ES-davefx-medium --data-dir /mnt/models/piper --download-dir /mnt/models/piper"
 systemctl daemon-reload
-systemctl enable llama open-webui whisper piper
-systemctl restart llama open-webui whisper piper
+systemctl enable haproxy llama open-webui whisper piper
+systemctl restart haproxy llama open-webui whisper piper
 
 log "Waiting for the model server"
 for _ in $(seq 60); do

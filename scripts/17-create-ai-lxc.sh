@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The AI server as a native LXC instead of a VM (docs/16): less overhead, CPU
-# only. Same model server, chat page, voice services, IP and names as the VM -
-# run one or the other. Run on every node: it only acts on AI_NODE. Safe to
-# re-run: it then updates the software in the existing container.
+# The front of the AI server as a native LXC instead of a VM (docs/16): less
+# overhead. Same services, IP and names as the VM - run one or the other. It uses
+# the GPU workers (27-add-p40.sh) just the same. Run on every node: it only acts
+# on the planned one. Safe to re-run: it then updates the software.
 #
 #   bash 17-create-ai-lxc.sh
 #
-# No GPU here, on purpose. A container shares the host's NVIDIA driver, and
+# No card in the container itself, on purpose. It would share the host's NVIDIA driver, and
 # the last driver for these cards (580) has already failed to build on newer
 # Proxmox kernels. In a VM that old driver stays away from the hypervisor.
 
@@ -14,7 +14,6 @@ source "$(dirname "$0")/lib.sh"
 require_root
 require_pve
 [[ $# -eq 0 ]] || die "this script takes no arguments"
-[[ "$AI_PROFILE" == cpu ]] || die "AI_PROFILE=${AI_PROFILE} needs the VM: 16-create-ai-vm.sh"
 [[ -z "$(guest_conf "$AI_VMID")" ]] || die "the AI VM (${AI_VMID}) exists and uses the same IP. Remove it first, or keep using it"
 
 # A container whose installation failed can simply continue.
@@ -39,8 +38,10 @@ fi
 lxc_start_wait "$AI_LXC_ID"
 log "Installing the software (Open WebUI is large, allow several minutes)"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-sed -e "s|@DOMAIN@|${DOMAIN}|g" -e "s|@AI_IP@|${AI_LXC_IP}|g" "${SCRIPT_DIR}/core/provision-ai-lxc.sh" > "$work/provision.sh"
-tar -C "${REPO_DIR}/ai" -cf "$work/ai.tar" models.tsv fetch-models.sh presets/cpu.ini
+sed -e "s|@DOMAIN@|${DOMAIN}|g" -e "s|@AI_IP@|${AI_LXC_IP}|g" \
+    -e "s|@GPU1_IP@|${GPU_IPS[0]}|" -e "s|@GPU2_IP@|${GPU_IPS[1]}|" -e "s|@GPU3_IP@|${GPU_IPS[2]}|" \
+    "${SCRIPT_DIR}/core/provision-ai-lxc.sh" > "$work/provision.sh"
+tar -C "${REPO_DIR}/ai" -cf "$work/ai.tar" models.tsv fetch-models.sh haproxy.cfg models/cpu.env
 pct push "$AI_LXC_ID" "$work/provision.sh" /root/provision.sh
 pct push "$AI_LXC_ID" "$work/ai.tar" /root/ai.tar
 pct exec "$AI_LXC_ID" -- bash /root/provision.sh

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reserve this node's NVIDIA card for a VM (docs/16): at the next boot the
+# Reserve this node's NVIDIA card for a VM (docs/16; for a P40 start with
+# 27-add-p40.sh, which calls this): at the next boot the
 # card is claimed by vfio-pci, and no host driver touches it. Run on the node
 # that holds the card, then reboot that node. Safe to re-run.
 #
@@ -57,5 +58,3 @@ update-initramfs -u -k all
 
 log "Done. Now move the guests off this node (docs/06), reboot it, and check:"
 echo "  lspci -nnks ${ADDR}      # every function: 'Kernel driver in use: vfio-pci'"
-echo "Then set AI_PROFILE in cluster.env, copy the repo to all nodes, and run"
-echo "  bash ${SCRIPT_DIR}/16-create-ai-vm.sh"
