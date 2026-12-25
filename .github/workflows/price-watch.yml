@@ -14,7 +14,7 @@ on:
       timezone: "Europe/Madrid"
   workflow_dispatch:              # the button "Run workflow"
   push:                           # and right after a change of the limits
-    branches: [main, claude/proxmox-ceph-homeserver-4an883]
+    branches: [main]
     paths: ["prices/watch.toml", "prices/check.py", ".github/workflows/price-watch.yml"]
 
 permissions:
