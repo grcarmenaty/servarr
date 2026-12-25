@@ -18,3 +18,4 @@ wg-clients/
 *.tmp
 __pycache__/
 .DS_Store
+prices/news.md

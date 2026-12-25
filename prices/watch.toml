@@ -1,0 +1,140 @@
+# What the weekly price check looks for (docs/20). Change a limit and commit: it checks at once.
+#
+#   limit    tell me when it costs this much or less, in euros with VAT
+#   match    the title of a product must contain this (a regular expression) ...
+#   not      ... and must not contain this
+#   check    a reminder that is added to the message
+#
+# A page can be one product or a list of products. It works with shops that publish their
+# prices as schema.org data, which most do, and that let programs read the page. For others give
+# patterns: price (the part in brackets is the price) and stock (must be on the page), or list (title and
+# price of each product). add_vat = 21 is for shops that publish prices without VAT.
+
+# The offers on eBay come through serverdeals.at, a site that collects them. It does not say where
+# the seller is: from outside the EU, add 21% VAT.
+
+[[item]]
+name = "SSD 1.92 TB, used, eBay"
+limit = 180
+match = '1[.,]92 ?TB|1920 ?GB'
+not = '\bSAS\b|NVMe|U\.2|M\.2|defe[ck]t|for parts|ohne SSD|\b[2-9]\d* ?x '
+check = "Data centre models only (docs/20). Ask for the output of smartctl -x with the serial number."
+[[item.source]]
+shop = "eBay, Samsung PM883"
+url = "https://serverdeals.at/en/model/samsung-pm883"
+[[item.source]]
+shop = "eBay, all SATA SSDs"
+url = "https://serverdeals.at/en/model/ssd-sata"
+
+[[item]]
+name = "SSD 1.92 TB, used, dealer"
+limit = 280
+match = '1[.,]92 ?TB'
+not = '\bSAS\b|NVMe|U\.2|M\.2|defe[ck]t|for parts|ohne SSD|\b[2-9]\d* ?x '
+check = "Three of the same are enough to start. Ask for hours and health."
+[[item.source]]
+shop = "servershop24.de"
+url = "https://www.servershop24.de/komponenten/festplatten/sata/ssds/"
+list = 'products\.push\(\{"id":"[^"]*","name":"((?:[^"\\]|\\.)+)","price":"([\d.]+)"'
+[[item.source]]
+shop = "serverando.de"
+url = "https://serverando.de/komponenten/festplatten/ssd-solid-state-drive/sata-ssd/"
+list = '"item_name":"((?:[^"\\]|\\.)+)","item_id":"[^"]*","price":([\d.]+)'
+[[item.source]]
+shop = "creoserver.com"
+url = "https://creoserver.com/dell-emc-192tb-sata-6gbps-intel-dc-s4610-sff-12577"
+add_vat = 21
+[[item.source]]
+shop = "gekko-computer.de"
+url = "https://www.gekko-computer.de/en/p/Samsung-PM883-1-92TB-6G-SATA-SSD-2-5-MZ7LH1T9HMLT-MZ-7LH1T90-en"
+
+[[item]]
+name = "SSD 1.92 TB, new"
+limit = 450
+match = '1[.,]92 ?TB|1920 ?G'
+[[item.source]]
+shop = "Alternate"
+url = "https://www.alternate.es/Kingston/Disco-SSD-DC600ME-SATA-Enterprise-uso-mixto-de-2-5-y-1920-G-Unidad-de-estado-s%C3%B3lido/html/product/1916728"
+[[item.source]]
+shop = "Neobyte"
+url = "https://www.neobyte.es/ssd-kingston-dc600m-192-tb-unidad-ssd-25-sata-27711.html"
+[[item.source]]
+shop = "LDLC"
+url = "https://www.ldlc.com/es-es/ficha/PB00570034.html"
+
+[[item]]
+name = "SSD 3.84 TB, used"
+limit = 280
+match = '3[.,]84 ?TB|3840 ?GB'
+not = '\bSAS\b|NVMe|U\.2|M\.2|defe[ck]t|for parts|ohne SSD|\b[2-9]\d* ?x '
+check = "Under 250 is suspicious: pay only inside the platform."
+[[item.source]]
+shop = "eBay, Samsung PM883"
+url = "https://serverdeals.at/en/model/samsung-pm883"
+[[item.source]]
+shop = "eBay, all SATA SSDs"
+url = "https://serverdeals.at/en/model/ssd-sata"
+[[item.source]]
+shop = "servershop24.de"
+url = "https://www.servershop24.de/komponenten/festplatten/sata/ssds/"
+list = 'products\.push\(\{"id":"[^"]*","name":"((?:[^"\\]|\\.)+)","price":"([\d.]+)"'
+[[item.source]]
+shop = "serverando.de"
+url = "https://serverando.de/komponenten/festplatten/ssd-solid-state-drive/sata-ssd/"
+list = '"item_name":"((?:[^"\\]|\\.)+)","item_id":"[^"]*","price":([\d.]+)'
+[[item.source]]
+shop = "creoserver.com"
+url = "https://creoserver.com/dell-intel-384tb-sata-6gbps-sff-pn-0dc29p-12842"
+add_vat = 21
+
+[[item]]
+name = "Tesla P40 24 GB, used"
+limit = 250
+match = 'P40'
+not = 'cooler|k.hler|k.hlung|\bfan\b|l.fter|shroud|duct|bracket|halter|kabel|cable|adapter|defe[ck]t|for parts|bastler|P400'
+check = "The Tesla P40, not the Quadro P4000 or P400. Read docs/18 before you buy."
+[[item.source]]
+shop = "eBay"
+url = "https://serverdeals.at/en/model/nvidia-tesla-p40"
+[[item.source]]
+shop = "serverschmiede.com"
+url = "https://www.serverschmiede.com/de/nvidia-tesla-p40-ai-ki-gpu-computing-accelerator-24gb-pcie-x16-grafikkarte-vdi-server"
+price = '<div id="price".*?class="basis_top">([^<]+)<'
+stock = 'class="shippingstatus green"'
+[[item.source]]
+shop = "stockmustgo.de"
+url = "https://www.stockmustgo.de/en/products/nvidia-tesla-p40-grafikprozessor-fur-workstations-24gb-gddr5-699-2g610-0200-100"
+[[item.source]]
+shop = "gekko-computer.de"
+url = "https://www.gekko-computer.de/en/p/PNY-NVIDIA-Tesla-P40-24GB-GDDR5X-PCI-e-699-2G10-0200-100-en"
+
+[[item]]
+name = "UPS 2000 VA, pure sine"
+limit = 330
+match = 'SPS.*2000'
+not = 'sin bater'
+check = "Also needs C13-to-C14 cords and a C14 power strip."
+[[item.source]]
+shop = "Neobyte"
+url = "https://www.neobyte.es/sai-salicru-sps-2000-advance-t-5552.html"
+[[item.source]]
+shop = "TodoSAI"
+url = "https://todosai.com/products/salicru-sps-2000-advance-t-6a0ea000004/"
+
+[[item]]
+name = "Power supply 750 W"
+limit = 90
+match = '750'
+check = "Only needed with a P40."
+[[item.source]]
+shop = "LDLC, be quiet!"
+url = "https://www.ldlc.com/es-es/ficha/PB00696819.html"
+[[item.source]]
+shop = "LDLC, Corsair"
+url = "https://www.ldlc.com/es-es/ficha/PB00663403.html"
+[[item.source]]
+shop = "Neobyte, be quiet!"
+url = "https://www.neobyte.es/be-quiet-pure-power-13m-atx-31-pcie-51-fuente-de-alimentacion-750w-31232.html"
+[[item.source]]
+shop = "Alternate, Corsair"
+url = "https://www.alternate.es/Corsair/RM750e-Fuente-de-alimentaci%C3%B3n-de-PC/html/product/100098362"

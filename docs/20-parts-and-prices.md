@@ -3,11 +3,26 @@
 Prices of **25 December 2026**, new, with Spanish VAT. Memory and SSDs are extremely expensive
 right now. **So start with the disks you have and buy the SSDs when they get cheaper, or used.**
 
-## Stage 1: start now, about 1,100 €
+## Stage 1: start now, about 400 €
 
-The cluster runs on the old 1 TB disks, four per node. The 3 TB disks go to the NAS. That is
-enough space, because the media is on the NAS (docs/00). Hard disks are slow for databases;
-the part of the NVMe that holds the Ceph databases makes up for some of it.
+The machine for the NAS is there already, and its disks come out of the nodes: the six 3 TB ones
+(docs/19). The cluster runs on the 1 TB disks, four per node. That is enough space, because the media
+is on the NAS (docs/00). Hard disks are slow for databases; the part of the NVMe that holds the Ceph
+databases makes up for some of it.
+
+| Part | Model | Price | Link |
+|---|---|---|---|
+| UPS | Salicru SPS 2000 Advance T | 341 € | [Neobyte](https://www.neobyte.es/sai-salicru-sps-2000-advance-t-5552.html), [TodoSAI](https://todosai.com/products/salicru-sps-2000-advance-t-6a0ea000004/) 367 € |
+| 10 GbE cables, SFP+ ports | 3 × Textorm DAC 1 m | 54 € | [LDLC](https://www.ldlc.com/es-es/ficha/PB00582627.html) |
+| *or* RJ45 ports | 3 × Goobay Cat 6a 2 m | 15 € | [LDLC](https://www.ldlc.com/es-es/ficha/PB00749787.html) |
+
+- The UPS also needs C13-to-C14 cords for the PCs, and a C14 power strip for router and switch. It
+  carries about 1,100 W of PC power supplies: fine now, **too little for three P40s at full power.**
+- **Check the NAS machine**: six 3.5 inch places with some airflow, six SATA ports next to its system
+  SSD, six SATA power plugs, 16 GB of memory, a picture during the installation.
+- Plugs from a Molex adapter are fine if they are crimped. Moulded ones have burned.
+
+<details><summary>If you had to buy a NAS: about 720 €</summary>
 
 | Part | Model | Price | Link |
 |---|---|---|---|
@@ -19,18 +34,12 @@ the part of the NVMe that holds the Ceph databases makes up for some of it.
 | NAS: power supply | be quiet! Pure Power 12 550 W | 75 € | [PcComponentes](https://www.pccomponentes.com/fuente-alimentacion-fuente-de-alimentacion-be-quiet-550w-certificacion-80-plus-gold-pure-power-12-atx-3-1-pcie-5-1-proteccion-avanzada) |
 | NAS: sixth power plug | StarTech Molex to SATA | 10 € | [Neobyte](https://www.neobyte.es/startech-molex-a-dual-sata-cable-10730.html) |
 | NAS: 6 SATA cables | Lanberg 50 cm, or the ones from the nodes | 21 € | [PcComponentes](https://www.pccomponentes.com/lanberg-cable-sata-iii-6gb-s-50cm-rojo) |
-| UPS | Salicru SPS 2000 Advance T | 367 € | [TodoSAI](https://todosai.com/products/salicru-sps-2000-advance-t-6a0ea000004/) |
-| 10 GbE cables, SFP+ ports | 3 × Textorm DAC 1 m | 54 € | [LDLC](https://www.ldlc.com/es-es/ficha/PB00582627.html) |
-| *or* RJ45 ports | 3 × Goobay Cat 6a 2 m | 15 € | [LDLC](https://www.ldlc.com/es-es/ficha/PB00749787.html) |
 
-- **An old PC or tower server saves most of the NAS**: it needs six 3.5 inch bays and six SATA ports.
-  Used Dell PowerEdge T330 with eight bays go for 180 to 250 €.
-- The case may be out of stock. Order it first: the rest depends on its size.
-- Only the UPS and the cables were checked twice. PcComponentes and Neobyte refused the second
-  check, so look at the price before you order.
-- On the mainboard, put the system SSD in slot M2_1. The other one switches off two SATA ports.
-- The UPS also needs C13-to-C14 cords for the PCs, and a C14 power strip for router and switch. It
-  carries about 1,100 W of PC power supplies: fine now, **too little for three P40s at full power.**
+PcComponentes and Neobyte refused a second check of these prices. On this mainboard, put the system
+SSD in slot M2_1: the other one switches off two SATA ports. A used Dell PowerEdge T330 with eight
+bays, 180 to 250 €, is cheaper.
+
+</details>
 
 ## Stage 2: SSDs for the cluster, when the price is right
 
@@ -38,7 +47,7 @@ Nine drives of 1.92 TB, three per node (docs/05, *From hard disks to SSDs*).
 
 | | Each | Nine |
 |---|---|---|
-| New: [Kingston DC600M](https://www.pccomponentes.com/kingston-dc600m-25-ssd-192-tb-uso-mixto-enterprise-sata-30) | 1,478 € | **13,304 €** |
+| New: [Kingston DC600M](https://www.alternate.es/Kingston/Disco-SSD-DC600ME-SATA-Enterprise-uso-mixto-de-2-5-y-1920-G-Unidad-de-estado-s%C3%B3lido/html/product/1916728) | 1,363 € | **12,267 €** |
 | New: [Samsung PM893](https://bixoto.com/es/p/samsung-pm893-1-92-tb-ssd-2-5-sata-3-b168ej8kkm) | 1,728 € | 15,548 € |
 | Used, from a dealer: [Intel S4510](https://www.servershop24.de/dell-emc-1-92tb-6g-sata-ssd/a-138174/) | 400 € | 3,600 € |
 | Used, private | about 200 € | 1,800 € |
@@ -71,15 +80,26 @@ card itself exists only used. Read docs/18 before you buy: the case has to take 
 
 ## Watching the prices
 
-Two things together work best:
+**GitHub looks every Saturday morning**, for free: at used-hardware dealers, new shops, and the offers
+on eBay that serverdeals.at collects.
 
-1. **Alerts on the second-hand sites**, set by you. Good offers are gone within hours, and Wallapop,
-   eBay and Milanuncios do not let programs look. Search, set the highest price, save the search.
-   Good words: `PM883 1.92TB`, `S4510 1.92TB`, `SSD 1.92TB SATA`, `Dell EMC 3.84TB SATA`, `Tesla P40`,
-   `PowerEdge T330`.
-2. **A weekly look at everything**, new and used: compare it with the last weeks, and buy when
-   the price is under a limit that you set *before*. Reasonable limits today: 180 € private and
-   280 € from a dealer for 1.92 TB, 250 € for a P40.
+- **The current table**: [`prices/`](../prices). All earlier prices: `prices/history.csv`.
+- **It writes to you** in the issue *Price watch* of this repository when something reaches your
+  limit, changes by 10% or more, or when a shop has given no price three times in a row. GitHub sends
+  that by e-mail or to its app, as set under *Settings → Notifications*.
+- **Your limits** and the shops are in [`prices/watch.toml`](../prices/watch.toml). You can edit it on the web
+  page of GitHub; it then checks at once.
+- **Check now**: *Actions → Price watch → Run workflow*. **Stop**: the same page, *... → Disable workflow*.
 
-Analysts expect SSD prices to stay high into spring 2027. Nobody knows. If you find nine good
-drives under your limit, buy them.
+It runs from the branch `main` only. Everything it writes is public, like this repository.
+
+What it cannot do: say where an eBay seller is (from outside the EU, add 21% VAT), whether a drive is
+healthy, or what shipping costs. Look before you buy.
+
+**Wallapop, Milanuncios, Vinted and Kleinanzeigen** do not want programs, so set alerts there
+yourself: search, set the highest price, save the search. Good offers are gone within hours anyway. Good
+words: `PM883 1.92TB`, `S4510 1.92TB`, `SSD 1.92TB SATA`, `Dell EMC 3.84TB SATA`, `Tesla P40`.
+
+The limits at the start are 180 € on eBay and 280 € from a dealer for 1.92 TB, and 250 € for a P40.
+Analysts expect SSD prices to stay high into spring 2027. Nobody knows. If you find nine good drives
+under your limit, buy them.

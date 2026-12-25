@@ -1,0 +1,56 @@
+# Looks at the prices of prices/watch.toml once a week (docs/20).
+#
+# - The result is committed to prices/. That also keeps this schedule alive: GitHub
+#   switches it off in public repositories after 60 days without a commit.
+# - When something is worth knowing, it writes in the issue "Price watch", and GitHub
+#   sends you a message. No news, no message.
+#
+# To stop it: Actions → Price watch → ... → Disable workflow.
+name: Price watch
+
+on:
+  schedule:
+    - cron: "43 9 * * 6"          # Saturdays; GitHub may start it a little late
+      timezone: "Europe/Madrid"
+  workflow_dispatch:              # the button "Run workflow"
+  push:                           # and right after a change of the limits
+    branches: [main, claude/proxmox-ceph-homeserver-4an883]
+    paths: ["prices/watch.toml", "prices/check.py", ".github/workflows/price-watch.yml"]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: price-watch
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look at the prices
+        run: |
+          python3 prices/check.py
+          cat prices/README.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Save them
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prices/history.csv prices/README.md
+          git diff --cached --quiet && exit 0
+          git commit -qm "Prices of $(TZ=Europe/Madrid date +%F)"
+          # someone may have pushed in the meantime
+          git push -q || { git pull -q --rebase && git push -q; }
+      - name: Tell the owner if there is news
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f prices/news.md ] || { echo "No news."; exit 0; }
+          { echo; echo "[All prices](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME/prices)"; } >> prices/news.md
+          n="$(gh issue list --state open --author "app/github-actions" --json number,title --jq '[.[] | select(.title == "Price watch")][0].number // empty')"
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body-file prices/news.md
+          else
+            gh issue create --title "Price watch" --assignee "$GITHUB_REPOSITORY_OWNER" --body-file prices/news.md
+          fi

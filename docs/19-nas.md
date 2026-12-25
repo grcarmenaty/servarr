@@ -40,7 +40,17 @@ space that needs).
 | Memory | 16 GB |
 | Network | 1 GbE is enough: about 110 MB/s, several films at once. A first backup of 1 TB takes about 3 hours |
 
-What to buy is in docs/20. An old tower server with eight bays does it too.
+### Where the disks come from
+
+From the nodes: two 3 TB disks each. Test them there first (`test-disks.sh --long`, docs/00), and move
+only those that are `GOOD` or `WATCH`. Write the serial number of each on a piece of tape.
+
+- **Ceph is not installed yet**: just move them. This is the best moment.
+- **Ceph already runs on them**: get them out one at a time, as in docs/05, *From hard disks to SSDs*,
+  step 3. The four 1 TB disks that stay in each node must then hold everything, so first check that
+  `ceph df` shows less than 2 TB *STORED*, and move the media elsewhere if it is more.
+
+Make the pool when all disks are there: that is simpler than adding some later.
 
 With fewer than six good disks, lower the two limits in `cluster.env` first:
 

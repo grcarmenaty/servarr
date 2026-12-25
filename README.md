@@ -53,6 +53,7 @@ waits for its machine to return, unless you add memory (docs/06).
 | `scripts/` | run on the nodes, numbered in order; `deploy-guest.sh` installs a stack in its VM |
 | `servarr/ cloud/ photos/ wazuh/ ai/` | what runs inside each VM |
 | `aiops/` | the maintenance agent |
+| `prices/` | the weekly price check: current table, history, your limits (docs/20) |
 | `tests/` | runs the scripts against a simulated Proxmox |
 
 ## Rules worth remembering
