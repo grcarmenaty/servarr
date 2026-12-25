@@ -159,7 +159,7 @@ shared=(POSTGRES_PASSWORD=aaa REDIS_PASSWORD=bbb NEXTCLOUD_ADMIN_PASSWORD=ccc)
 put app cloud-app cloud1; printf '%s\n' "${shared[@]}" >> site.env
 check "cloud1: bootstrap runs" env FAIL_ON=mountpoint bash bootstrap.sh
 check "the share is mounted" called 'mount /mnt/nextcloud'
-check "Docker waits for the share at boot" grep -q 'RequiresMountsFor=/mnt/nextcloud' /etc/systemd/system/docker.service.d/nextcloud-share.conf
+check "Docker waits for the share at boot" grep -q 'RequiresMountsFor=/mnt/nextcloud' /etc/systemd/system/docker.service.d/nfs-share.conf
 check "the passwords arrive by themselves" test "$(val POSTGRES_PASSWORD)$(val REDIS_PASSWORD)$(val NEXTCLOUD_ADMIN_PASSWORD)" = aaabbbccc
 check "the address comes from cluster.env" grep -q '^192.168.7.22:/mnt/clouddata/nextcloud /mnt/nextcloud nfs4 ' /etc/fstab
 check "cloud1 runs the background jobs" test "$(val COMPOSE_PROFILES)" = cron
@@ -170,11 +170,12 @@ check "a changed password is taken over" test "$(val POSTGRES_PASSWORD)" = new
 check "Nextcloud reads address and password from there, not from its config.php" \
     bash -c "grep -q \"'dbhost' => 'POSTGRES_HOST', 'dbpassword' => 'POSTGRES_PASSWORD'\" nextcloud/site.config.php"
 # /proc/mounts cannot be faked in a container, so let the script read a file.
-sed -i 's|/proc/mounts|/tmp/mounts|' bootstrap.sh; echo "192.168.7.50:/mnt/clouddata/nextcloud /mnt/nextcloud nfs4 rw 0 0" > /tmp/mounts
+export PROC_MOUNTS=/tmp/mounts; echo "192.168.7.50:/mnt/clouddata/nextcloud /mnt/nextcloud nfs4 rw 0 0" > /tmp/mounts
 check "with an unchanged address a mounted share needs no reboot" bash bootstrap.sh
 sed -i 's/CLOUDDATA_IP=.*/CLOUDDATA_IP=192.168.7.51/' site.env
 check "with a changed one it asks for a reboot" bash -c 'bash bootstrap.sh; [[ $? -eq 75 ]]'
 check "and then succeeds" bash bootstrap.sh
+unset PROC_MOUNTS
 rm -rf /home/cloud/cloud-app; put app cloud-app cloud2; printf '%s\n' "${shared[@]}" >> site.env
 check "cloud2: bootstrap runs" bash bootstrap.sh
 check "cloud2 does not run the background jobs" test -z "$(val COMPOSE_PROFILES)"

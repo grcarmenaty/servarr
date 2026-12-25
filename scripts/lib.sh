@@ -227,3 +227,12 @@ ceph_capacity() {
           sum += t; if (NR == 1 || s < safe) safe = s }
         END { if (sum == 0) print "0 0"; else printf "%.2f %d\n", safe, 100 * NR * safe / sum }'
 }
+
+# servarr_data_gb: size of the media VM's data disk on the cluster.
+servarr_data_gb() {
+    case "$MEDIA_ON" in
+        nas)  echo "${SERVARR_DATA_GB:-100}" ;;
+        ceph) echo "${SERVARR_DATA_GB:-2500}" ;;
+        *)    die "MEDIA_ON in cluster.env must be nas or ceph" ;;
+    esac
+}

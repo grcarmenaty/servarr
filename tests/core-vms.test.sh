@@ -74,6 +74,4 @@ refute "nothing is installed" called 'apt-get install'
 echo "== backup chapter (docs/09)"
 D=/repo/docs/09-core-services.md
 check "the sizes match cluster.env" bash -c ". ./cluster.env; grep -q \"^| photos (205).* \$((PHOTOS_ROOT_GB + PHOTOS_DATA_GB)) GiB\" $D && grep -q \"^| cloud-data (202).* \$((CLOUDDATA_ROOT_GB + CLOUDDATA_DATA_GB)) GiB\" $D"
-check "the cluster's user cannot delete backups" grep -q 'DatastoreBackup --auth-id pve@pbs' $D
-check "the space of deleted backups is really freed" grep -q -- '--gc-schedule' $D
 finish

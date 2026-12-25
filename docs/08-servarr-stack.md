@@ -1,7 +1,8 @@
 # 08 — The Servarr Media Stack
 
 One Debian VM runs the whole media stack in Docker Compose. Its disks live on
-Ceph, so it live-migrates and can be under HA like any other guest.
+Ceph, so it live-migrates and can be under HA like any other guest. The media itself is on
+the NAS (docs/19), which has to be on.
 
 `home.lan`, the IP addresses and the sizes on this page are the defaults of
 `scripts/cluster.env`. The stack takes them from there.
@@ -31,20 +32,20 @@ Ceph, so it live-migrates and can be under HA like any other guest.
 
 ## Storage design
 
-Two virtual disks on Ceph:
+- **scsi0, 64 GB on Ceph**: OS, Docker images and all app configs and databases
+  (`/opt/servarr/config`). In the backup.
+- **scsi1, 100 GB on Ceph**: `/mnt/cache`, for transcodes and box art. Safe to lose, not in the backup.
+- **`/mnt/data`: the share `tank/media` of the NAS** (docs/19). Not in any backup: the media can be
+  downloaded again. The NAS survives two dead disks, but not a file you delete.
 
-- **scsi0, 64 GB** — OS, Docker images and all app configs and databases
-  (`/opt/servarr/config`). Included in vzdump backups.
-- **scsi1, 2500 GB (thin)** — one big XFS filesystem at `/mnt/data`,
-  **excluded** from vzdump (`backup=0`): the media can be downloaded again, and
-  replication already covers a dead disk. It does not cover a file you delete.
+With `MEDIA_ON="ceph"` in `cluster.env` there is no NAS share: scsi1 is 2500 GB, mounted at
+`/mnt/data`, and holds the media and the cache. Choose before you create the VM.
 
 ```
 /mnt/data
 ├── torrents/{movies,tv,music,audiobooks,books,comics}   ← qBittorrent, Kapowarr
 ├── usenet/{intermediate,completed}                      ← NZBGet
 ├── media/{movies,tv,music,audiobooks,podcasts,books,comics,roms}   ← libraries
-├── cache/{jellyfin,ersatztv,romm}   ← transcodes and box art, safe to lose
 └── sync/                            ← Syncthing (extras). NOT backed up!
 ```
 
@@ -53,9 +54,8 @@ so a finished torrent is **hardlinked** into the library: no copy, no double
 disk use, and seeding continues. A Usenet download does not seed, so it is
 simply moved, which is instant too.
 
-Why a block disk instead of CephFS? The VM sits on the LAN and cannot reach the
-Ceph mesh (10.10.10.x), so it cannot mount CephFS. If something else needs the
-files, use the SMB share (§ Sharing the library).
+If something else needs the files, use the SMB share (§ Sharing the library). The NAS lets
+only this VM in.
 
 ## 1. Create and deploy
 
@@ -69,7 +69,7 @@ bash /root/servarr/scripts/deploy-guest.sh servarr   # on one node
 ```
 
 `deploy-guest.sh` copies `servarr/` to `~/servarr` in the VM and runs
-`bootstrap.sh` there. That installs Docker, formats and mounts the media disk,
+`bootstrap.sh` there. That installs Docker, mounts the share of the NAS, formats the cache disk,
 creates the folders, writes `.env` with generated passwords, and gives
 qBittorrent and NZBGet a first configuration with the right paths. Then it
 starts the stack. The first run downloads about 20 images.
@@ -298,7 +298,7 @@ Set `ENABLE_EXTRAS=yes` in `~/servarr/.env` and deploy again.
   deploy again. Its data is in the VM backup, but do not keep the recovery
   keys of this cluster only in an app that runs on this cluster.
 - **Syncthing** (`http://sync.home.lan`) syncs folders between devices. Set a
-  login first, then add folders under `/data/sync`. ⚠ That is on the media disk,
+  login first, then add folders under `/data/sync`. ⚠ That is with the media on the NAS,
   which is **not backed up**. Use Nextcloud (docs/10) for files you cannot lose.
 
 ## Sharing the library (SMB)
@@ -364,15 +364,12 @@ holds your passwords, the other carries the list of VPN servers.
 
 ## Day-2 operations
 
-- **Backups**: the backup job (docs/09) covers VM 200 without the media disk.
+- **Backups**: the backup job (docs/09) covers VM 200 without media and cache.
   Sonarr, Radarr, Lidarr and Prowlarr also keep their own under
   `/opt/servarr/config/<app>/Backups`.
-- **Disk usage**: `df -h / /mnt/data` in the VM, `ceph df` on a node. The media
-  disk is thin: deleted files give their space back to Ceph at the weekly
-  `fstrim`.
-- **Grow the media disk**: check first that it fits, `bash
-  scripts/validate-repo.sh` does the sum after you raise `SERVARR_DATA_GB` in
-  `cluster.env`. Then `qm disk resize 200 scsi1 +500G` on the node that runs the
-  VM, and `sudo xfs_growfs /mnt/data` in the VM. No downtime.
+- **Disk usage**: `df -h / /mnt/cache /mnt/data` in the VM. The last one is the NAS, with
+  `NAS_MEDIA_GB` as its limit.
+- **More room for media**: on the NAS, `zfs list` shows what is free. Raise `NAS_MEDIA_GB` in
+  `cluster.env`, copy the repo to the NAS and run `40-setup-nas.sh` there again, without disks.
 - **HA**: `scripts/20-enable-ha.sh` enrolls this VM with the others (docs/06). If
   its node dies, it starts again on another one within a few minutes.

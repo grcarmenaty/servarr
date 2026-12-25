@@ -207,7 +207,7 @@ ntfy again. If it was `aiops.token`, run script 18 again too.
 Open `http://10.0.0.8:3001` and create the admin account, then add monitors. A
 good first set:
 
-- **Ping**: 10.0.0.11, .12, .13 (the nodes) and the router
+- **Ping**: 10.0.0.11, .12, .13 (the nodes), 10.0.0.30 (the NAS) and the router
 - **HTTP(s)**: `http://10.0.0.20:8096` (Jellyfin), `http://10.0.0.20:5055`
   (requests), `http://10.0.0.5` and `http://10.0.0.9` (AdGuard),
   `https://10.0.0.11:8006` (Proxmox, with *Ignore TLS/SSL errors*)
@@ -286,7 +286,7 @@ because only used blocks are saved. Photos hardly compress. If you enlarge a dis
 in `cluster.env`, this grows too.
 
 Excluded with `backup=0`, because the content can be downloaded again or is not
-worth restoring: the data disks of servarr (media), wazuh (event history) and ai
+worth restoring: the data disks of servarr (cache, or the media), wazuh (event history) and ai
 (models).
 
 Not in any backup, so keep them elsewhere (RUNBOOK, Phase 11): the nodes themselves,
@@ -303,7 +303,8 @@ disks.
 
 1. **Proxmox Backup Server** (recommended) on a machine that is *not* part of the
    cluster. It stores what changed, so many versions fit, checks its backups and
-   restores single files. The next section sets it up, also on old hard disks.
+   restores single files. **The plan: the NAS on the old hard disks, set up by two scripts
+   (docs/19).** With it, skip the rest of this section.
 2. **A ready-made NAS**: add its NFS or SMB share under *Datacenter → Storage*, content
    *Backup*. Every run writes a complete copy, and **they are not encrypted**: whoever has
    a disk of the NAS has your files and passwords, unless the NAS encrypts. Set
@@ -329,87 +330,11 @@ disks.
 storage `cephfs`, keep-last 1, and leave out 202 and 205. They do not fit next to
 the media (docs/05).
 
-### A backup server from the old hard disks
-
-If SSDs replace the hard disks in the nodes, the old ones can hold the backups.
-
-> The user rights, the encryption, and opening an existing datastore again were tried with
-> Proxmox Backup Server 4.2 in a container. The disks and a job from a cluster were not.
-
-**The machine**
-
-| Part | Needs |
-|---|---|
-| Memory | 4 GB, plus 1 GB for each TB of backup space: 16 GB for the example below |
-| System | a small SSD of its own |
-| Data | **four 3 TB disks as RAIDZ2: about 5.4 TiB, and any two may die.** More 3 TB disks if you have them; the 1 TB ones are not worth their ports and power |
-| Network | 1 GbE: a first copy of 1 TB takes about 3 hours, and so does getting it back |
-
-- Use only disks that `test-disks.sh` calls `GOOD` or `WATCH`; it runs on any Debian. They
-  are old, so keep a spare.
-- **Take a disk out of Ceph first** (docs/07, *Replacing a dead disk*; `--cleanup` also
-  wipes it), one at a time, and wait for `HEALTH_OK` after each. Until Ceph has
-  rebuilt, the disk in your hand is one of your three copies.
-- If the SSDs are there before you build the cluster, put them in right away and make this
-  server first. Otherwise you need another target until the disks are free, such as the
-  USB disk above: **moving to SSDs is not the moment to have no backup.**
-- Hard disks are slow at the many small files of a backup server. Cleaning up and
-  verifying can take many hours. If that bothers you, add a *mirror* of two SSDs as ZFS
-  *special device* when you create the pool. Never a single one: if it dies, the pool is lost.
-
-**On the backup server**, installed from the [ISO](https://www.proxmox.com/en/downloads).
-Give it an address outside the DHCP pool and use a root password of its own.
-
-1. *Administration → Storage / Disks → ZFS → Create*: name `backup`, the four disks,
-   RAIDZ2. It makes the datastore too if you leave *Add as Datastore* on.
-2. In its shell, with your own password. The cluster gets a user that can write and read
-   its backups but **not delete them**. If someone takes over a node, the old backups stay:
-
-   ```bash
-   proxmox-backup-manager user create pve@pbs --password 'CHOOSE-ONE'
-   proxmox-backup-manager acl update /datastore/backup DatastoreBackup --auth-id pve@pbs
-   # what to keep; then really free the space; then check for damage
-   proxmox-backup-manager prune-job create keep --store backup --schedule daily \
-     --keep-daily 7 --keep-weekly 4 --keep-monthly 6
-   proxmox-backup-manager datastore update backup --gc-schedule 'sat 06:00'
-   proxmox-backup-manager verify-job create verify --store backup --schedule 'sun 08:00'
-   proxmox-backup-manager cert info | grep Fingerprint
-   ```
-3. *Configuration → Notifications*: add your mail server and press *Test*. Otherwise
-   nobody tells you about a failed disk or a damaged backup.
-
-**In the cluster**
-
-1. *Datacenter → Storage → Add → Proxmox Backup Server*: ID `pbs`, user `pve@pbs`, the
-   datastore, the fingerprint. Tab *Encryption* → **Auto-generate a client encryption
-   key**. Without it the backups are readable on the old disks, although Ceph encrypts the
-   originals.
-2. **Save the key it shows in a password manager outside the cluster.** The cluster keeps
-   its copy in `/etc/pve/priv/storage/pbs.enc`. If you lose the cluster and have no other
-   copy, *all backups are worthless*.
-3. *Datacenter → Backup → Add*: storage `pbs`, *All*, daily at 03:30 (Immich writes its
-   dump at 02:00), mode *Snapshot*. In *Advanced*, switch on **Fleecing** with storage
-   `vm-pool`. Without it, a guest that writes during its backup waits for these slow disks.
-
-After a restart of a VM the next run reads its whole disk again. It takes longer, but only
-changes are sent.
-
-**A second copy in another building** covers fire and theft. Either a second backup
-server at a relative's with a *sync job*, or a spare 3 TB disk: make it a *removable
-datastore* on the backup server, sync to it once a month, unmount it and take it away. The
-copies stay encrypted.
-
-**If the backup server's system disk dies**: install it again, `zpool import -f backup`, then
-create the datastore on the same path with *Reuse existing datastore*, repeat step 2 and
-enter the new fingerprint in the cluster's storage.
-**If the cluster dies**: add the storage in the new cluster with your saved key (*Upload an
-existing client encryption key*), then continue as in the RUNBOOK, Phase 11.
-
 ### After it runs
 
-- Set `BACKUP_STORAGE="pbs"` (the ID of your storage) in `scripts/cluster.env`,
-  copy the repo to the nodes and run `18-create-aiops-lxc.sh` again. The
-  maintenance agent then warns when a backup is missing or too old (docs/17).
+- `BACKUP_STORAGE` in `scripts/cluster.env` is `pbs`, the storage of the NAS. If yours has
+  another ID, change it, copy the repo to the nodes and run `18-create-aiops-lxc.sh` again. The
+  maintenance agent warns when a backup is missing or too old (docs/17).
 - **Restore something now**, and again every few months; the commands are in the
   RUNBOOK, Phase 11.
   With Proxmox Backup Server, also use *File Restore* to take one photo out of a
@@ -436,7 +361,8 @@ are lost. A UPS buys time for a clean shutdown:
   ```
 
   Stop what is not in HA (Wazuh, GPU workers, desktops) with *Bulk Shutdown* on its
-  node. Then `shutdown -h now` on each node. When all are back and `ceph -s` shows all
+  node. Then `shutdown -h now` on each node, and **the NAS last**: the media VM hangs if the
+  share goes away first. When all are back and `ceph -s` shows all
   disks up, run the loop again with `--state started`, and `ceph osd unset noout`.
 - For a real power cut, NUT has to run the same steps by itself when the battery is low.
   This repo has no script for that yet, and none of this was tried on a real cluster. Put

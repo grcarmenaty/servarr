@@ -25,7 +25,7 @@ export SUDO_USER=media DATA_DISK=/tmp/disk
 mknod "$DATA_DISK" b 7 99
 V=/home/media/servarr; C=/opt/servarr/config; D=/mnt/data
 mkdir -p "$V" && cp -r /repo/servarr/. /repo/scripts/guest-lib.sh "$V/" && cd "$V" || exit 1
-printf '%s\n' DOMAIN=example.net TIMEZONE=Europe/Madrid LAN_CIDR=192.168.7.0/24 GUEST_NAME=servarr > site.env
+printf '%s\n' DOMAIN=example.net TIMEZONE=Europe/Madrid LAN_CIDR=192.168.7.0/24 GUEST_NAME=servarr MEDIA_ON=ceph NAS_MEDIA=192.168.7.30:/tank/media > site.env
 val() { sed -n "s/^$1=//p" .env; }
 owner() { [[ "$(stat -c %U "$1")" == "$2" ]]; }
 setting() { sed -i "s|^$1=.*|$1=$2|" .env; }
@@ -106,6 +106,15 @@ setting PROTON_WG_PRIVATE_KEY "'$K'"; refute "a mangled key is refused" bash boo
 check "and the message says so" said 'not a WireGuard key'
 setting PROTON_WG_PRIVATE_KEY ""; setting ALLOW_TORRENTS_WITHOUT_VPN no; setting ENABLE_EXTRAS no
 bash bootstrap.sh >/dev/null 2>&1; check "removing the key stops torrents" files docker-compose.yml
+
+echo "- media on the NAS"
+sed -i 's/^MEDIA_ON=.*/MEDIA_ON=nas/' site.env
+check "bootstrap with the NAS" env OUT_mountpoint= bash bootstrap.sh
+check "the share is mounted where the media was" grep -q '^192.168.7.30:/tank/media /mnt/data nfs4 ' /etc/fstab
+check "Docker waits for it" grep -qx 'RequiresMountsFor=/mnt/data' /etc/systemd/system/docker.service.d/nfs-share.conf
+check "caches stay on the cluster's own disk" test "$(val CACHE_ROOT) $(val DATA_ROOT)" = "/mnt/cache /mnt/data"
+check "and their folders exist" owner /mnt/cache/jellyfin media
+refute "NAS off: no apps on the system disk" env FAIL_ON='mount' bash bootstrap.sh
 
 echo "- samba"
 mkdir -p /etc/samba; printf '[homes]\n   browseable = no\n' > /etc/samba/smb.conf; : > "$CALLS"

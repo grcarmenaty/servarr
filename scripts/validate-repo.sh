@@ -74,7 +74,7 @@ echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
       for i in "${!CORE_LXC_NAMES[@]}"; do g "${CORE_LXC_IDS[$i]}" "${CORE_LXC_NAMES[$i]}" "${CORE_LXC_IPS[$i]}" "${CORE_LXC_MEM[$i]}" "$CORE_LXC_DISK_GB"; done
       for i in "${!CLOUD_APP_VMIDS[@]}"; do g "${CLOUD_APP_VMIDS[$i]}" "${CLOUD_APP_NAMES[$i]}" "${CLOUD_APP_IPS[$i]}" "$CLOUD_APP_MEMORY_MB" "$CLOUD_APP_ROOT_GB"; done
       g "$AIOPS_LXC_ID" aiops "$AIOPS_IP" "$AIOPS_MEM" 8
-      g "$SERVARR_VMID" servarr "$SERVARR_IP" "$SERVARR_MEMORY_MB" $((SERVARR_ROOT_GB + SERVARR_DATA_GB))
+      g "$SERVARR_VMID" servarr "$SERVARR_IP" "$SERVARR_MEMORY_MB" $((SERVARR_ROOT_GB + $(servarr_data_gb)))
       g "$HAOS_VMID" haos "$HAOS_IP" "$HAOS_MEMORY_MB" 32
       g "$CLOUDDATA_VMID" cloud-data "$CLOUDDATA_IP" "$CLOUDDATA_MEMORY_MB" $((CLOUDDATA_ROOT_GB + CLOUDDATA_DATA_GB))
       g "$PHOTOS_VMID" photos "$PHOTOS_IP" "$PHOTOS_MEMORY_MB" $((PHOTOS_ROOT_GB + PHOTOS_DATA_GB))
@@ -83,7 +83,7 @@ echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
       # Models live on GPU_STORAGE; only the system disk is on Ceph.
       onceph=0; if [[ "$GPU_STORAGE" == "$VM_POOL" || "$GPU_STORAGE" == "$MEDIA_POOL" ]]; then onceph=$GPU_MODELS_GB; fi
       for i in "${!GPU_VMIDS[@]}"; do echo "worker ${GPU_VMIDS[$i]} ${GPU_NAMES[$i]} ${GPU_IPS[$i]} $GPU_MEMORY_MB ${GUEST_NODE[${GPU_VMIDS[$i]}]:-NONE} $((GPU_ROOT_GB + 1 + onceph))"; done
-      for i in "${!NODE_IPS[@]}"; do echo "ip ${NODE_NAMES[$i]} ${NODE_IPS[$i]}"; done
+      for i in "${!NODE_IPS[@]}"; do echo "ip ${NODE_NAMES[$i]} ${NODE_IPS[$i]}"; done; echo "ip nas ${NAS_IP}"
       out=(); if [[ "$HA_ENROLL_WAZUH" != yes ]]; then out+=("$WAZUH_VMID"); fi
       if [[ "$HA_ENROLL_AI" != yes ]]; then out+=("$AI_VMID"); fi
       echo "optout ${out[*]}"
@@ -141,7 +141,7 @@ for r in range(len(W) + 1):
     if low[0] < 0: bad(f"{r} cards: the HA guests do not fit, {-low[0]:.1f} GB short ({low[1]})")
     elif fits: ok(f"{r} x P40, in any combination of nodes: fits; in the worst case {low[0]:.1f} GB stay free ({low[1]})")
 disk = sum(g[5] for g in G + W) * 2**30 / 1e12
-if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, with OSD_DISKS_TB only {safe:.2f} TB are safe: make SERVARR_DATA_GB smaller")
+if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, with OSD_DISKS_TB only {safe:.2f} TB are safe: put the media on the NAS (MEDIA_ON), or make a data disk smaller (PHOTOS_DATA_GB, CLOUDDATA_DATA_GB)")
 else: ok(f"disks {disk:.1f} of {safe:.2f} TB on Ceph, with all three workers")
 sys.exit(err)' || fail=1
 

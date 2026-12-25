@@ -1,8 +1,8 @@
 # Servarr: a three-node home server
 
 Documentation and scripts to build a home server cluster from second-hand
-hardware: **Proxmox VE** on three machines, **Ceph** as shared storage, and about
-forty services on top.
+hardware: **Proxmox VE** on three machines, **Ceph** as shared storage, about
+forty services on top, and a **NAS** for media and backups on the old hard disks.
 
 - **To build it, follow [`RUNBOOK.md`](RUNBOOK.md)** from top to bottom.
 - To understand it first, read [`docs/00-this-cluster.md`](docs/00-this-cluster.md).
@@ -20,7 +20,8 @@ forty services on top.
 | AI | a private assistant and voice on your own hardware, ready for up to three Tesla P40 cards |
 | Upkeep | alerts, a daily report by the local AI with fixes you approve, monitoring, backups |
 
-If one machine fails, its services start again on the other two. Only Wazuh
+If one node fails, its services start again on the other two. Films and music are on the NAS and
+need it to be on. Only Wazuh
 waits for its machine to return, unless you add memory (docs/06).
 
 ```
@@ -28,10 +29,12 @@ waits for its machine to return, unless you add memory (docs/06).
        ┌───────────────┼───────────────┐  1 GbE: home network
    ┌───┴───┐       ┌───┴───┐       ┌───┴───┐
    │ node1 │       │ node2 │       │ node3 │
-   │ 6 disks       │ 6 disks       │ 6 disks + AI
+   │ 4 disks       │ 4 disks       │ 4 disks + AI
    └─┬───┬─┘       └─┬───┬─┘       └─┬───┬─┘
      │   └───────────┘   └───────────┘   │  10 GbE: Ceph, direct cables
      └───────────────────────────────────┘
+
+   and on the home network: the NAS, 6 disks of 3 TB, for media and backups
 ```
 
 ## Where things are
@@ -45,6 +48,7 @@ waits for its machine to return, unless you add memory (docs/06).
 | `docs/13`–`14` | security, monitoring, Wazuh |
 | `docs/15` | desktops on demand |
 | `docs/16`–`18` | the AI server; AI-led maintenance; adding Tesla P40 cards |
+| `docs/19`–`20` | the NAS for media and backups; what to buy, and when |
 | `scripts/cluster.env` | **all settings.** Private ones go in `cluster.local.env` |
 | `scripts/` | run on the nodes, numbered in order; `deploy-guest.sh` installs a stack in its VM |
 | `servarr/ cloud/ photos/ wazuh/ ai/` | what runs inside each VM |

@@ -72,13 +72,14 @@ the right one: `lsblk -o NAME,SIZE,MODEL,SERIAL`.
 ceph osd out <id>                     # if Ceph has not done it already
 systemctl stop ceph-osd@<id>
 pveceph osd destroy <id> --cleanup    # removes the OSD and frees its database on the SSD
-# swap the physical disk, then, with the same SSD partition as the other disks
+# swap the physical disk, then, with the same SSD partition as the other disks (a new
+# SSD needs none: leave the second device away)
 # (ceph-volume lvm list | grep nvme):
 bash /root/servarr/scripts/04-create-osds.sh /dev/sdX /dev/nvme0n1pN
 ceph config-key dump | grep dm-crypt  # the new disk has a NEW key: save this again
 ```
 
-Do not leave out the second device: the database would go on the hard disk, and that disk
+Do not leave out the second device for a hard disk: the database would go on the hard disk, and that disk
 then slows down all others. Use the script, not the GUI: without `--encrypted 1` a new disk silently holds your data in plain text.
 
 A dead data disk can go to warranty or the bin, its contents are encrypted. That

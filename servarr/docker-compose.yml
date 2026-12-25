@@ -32,7 +32,7 @@ services:
       - "8096:8096"
     volumes:
       - ${CONFIG_ROOT}/jellyfin:/config
-      - ${DATA_ROOT}/cache/jellyfin:/config/cache   # transcodes: tens of GB
+      - ${CACHE_ROOT}/jellyfin:/config/cache   # transcodes: tens of GB
       - ${DATA_ROOT}/media:/data/media
 
   # ── audiobooks & podcasts ─────────────────────────────────────────────
@@ -163,7 +163,7 @@ services:
       - "8409:8409"
     volumes:
       - ${CONFIG_ROOT}/ersatztv:/config
-      - ${DATA_ROOT}/cache/ersatztv:/transcode
+      - ${CACHE_ROOT}/ersatztv:/transcode
       - ${DATA_ROOT}/media:/data/media:ro
 
   # ── RomM: retro-game ROM library manager ────────────────────────────────
@@ -190,7 +190,7 @@ services:
     ports:
       - "8095:8080"
     volumes:
-      - ${DATA_ROOT}/cache/romm:/romm/resources   # box art; a rescan fetches it again
+      - ${CACHE_ROOT}/romm:/romm/resources   # box art; a rescan fetches it again
       - ${CONFIG_ROOT}/romm/config:/romm/config
       - ${CONFIG_ROOT}/romm/assets:/romm/assets
       - ${DATA_ROOT}/media/roms:/romm/library/roms   # one sub-folder per platform

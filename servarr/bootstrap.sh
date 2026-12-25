@@ -6,7 +6,14 @@
 cd "$(dirname "$0")" || exit 1
 source ./guest-lib.sh
 guest_init
-setup_data_disk /mnt/data
+if [[ "$MEDIA_ON" == nas ]]; then
+    setup_data_disk /mnt/cache
+    mount_nfs "$NAS_MEDIA" /mnt/data "the NAS on and set up (40-setup-nas.sh)"
+    cache=/mnt/cache
+else
+    setup_data_disk /mnt/data
+    cache=/mnt/data/cache
+fi
 
 install_docker
 
@@ -20,6 +27,7 @@ env_secret RECYCLARR_API_KEY 64
 env_secret NZBGET_INITIAL_PASSWORD 24
 CONFIG="$(env_get CONFIG_ROOT)"
 DATA="$(env_get DATA_ROOT)"
+env_set CACHE_ROOT "$cache"
 
 # Which compose files apply. In .env, so that every later "docker compose"
 # command includes the VPN without anyone having to think of it.
@@ -46,11 +54,11 @@ env_set COMPOSE_FILE "$files"
 # database away from MariaDB. Images not listed start as root and fix their own.
 log "Creating the folders"
 own() { install -d -m 775 -o "$LOGIN_USER" -g "$LOGIN_USER" "$@"; }
-own "$CONFIG" "$DATA" "$DATA"/{media,torrents,usenet,cache,sync} \
+own "$CONFIG" "$DATA" "$DATA"/{media,torrents,usenet,sync} "$cache" \
     "$DATA"/media/{movies,tv,music,audiobooks,podcasts,books,comics,roms} \
     "$DATA"/torrents/{movies,tv,music,audiobooks,books,comics} \
     "$DATA"/usenet/{intermediate,completed} \
-    "$DATA"/cache/{jellyfin,ersatztv,romm} \
+    "$cache"/{jellyfin,ersatztv,romm} \
     "$CONFIG"/{audiobookshelf,audiobookshelf-metadata,kapowarr,recyclarr,qbittorrent,nzbget,romm} \
     "$CONFIG"/qbittorrent/qBittorrent "$CONFIG"/romm/{config,assets}
 install -d -o 1000 -g 1000 "$CONFIG/seerr"      # Seerr always runs as uid 1000

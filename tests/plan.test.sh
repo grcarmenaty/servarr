@@ -6,8 +6,12 @@ plan() { echo "$1" > scripts/cluster.local.env; bash scripts/validate-repo.sh; }
 
 check "the default plan fits" plan ''
 check "with three cards" said '3 x P40.*fits'
+check "SSDs, with more memory for Ceph" plan 'OSD_DISKS_TB=("1.92 1.92 1.92" "1.92 1.92 1.92" "1.92 1.92 1.92") OSD_MEMORY_TARGET=4294967296'
+refute "all media on four 1 TB disks per node" plan 'MEDIA_ON=ceph'
+check "and it says what to do" said 'put the media on the NAS'
+check "all media on the cluster, with six disks" plan 'MEDIA_ON=ceph OSD_DISKS_TB=("3 3 1 1 1 1" "3 3 1 1 1 1" "3 3 1 1 1 1")'
 # cloud2 may not join cloud1, so it follows cloud-data to node3.
-refute "servarr on node1: the guests of node2 do not fit next to a P40 in node3" plan 'GUEST_NODE[200]=node1'
+refute "servarr on node1, six disks per node: the guests of node2 do not fit next to a P40 in node3" plan 'OSD_DISKS_TB=("3 3 1 1 1 1" "3 3 1 1 1 1" "3 3 1 1 1 1") GUEST_NODE[200]=node1'
 check "and it says which case" said 'P40 in node3, node2 lost'
 check "but without a card they do" said '0 x P40.*fits'
 refute "workers with too much memory" plan 'GPU_MEMORY_MB=16384'

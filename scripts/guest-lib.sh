@@ -85,6 +85,29 @@ setup_data_disk() {
     mountpoint -q "$mount" || mount "$mount"
 }
 
+# mount_nfs <server:/path> <mountpoint> <what must be running there>: a share that Docker
+# waits for. After a power cut this VM boots faster than the server, so the mount keeps
+# trying for a day. Started without it, the apps would fill the system disk instead.
+mount_nfs() {
+    local from="$1" mount="$2" what="$3" remount=no line
+    apt-get install -y -q nfs-common
+    mkdir -p "$mount"
+    line="${from} ${mount} nfs4 _netdev,noatime,retry=1440,x-systemd.automount,x-systemd.mount-timeout=infinity 0 0"
+    if ! grep -qxF "$line" /etc/fstab; then
+        sed -i "\\|[[:space:]]${mount}[[:space:]]|d" /etc/fstab
+        echo "$line" >> /etc/fstab
+        # Mounted from another address: Docker is using it, so only a reboot helps.
+        if grep -q " ${mount} nfs" "${PROC_MOUNTS:-/proc/mounts}"; then remount=yes; fi
+    fi
+    mkdir -p /etc/systemd/system/docker.service.d
+    printf '[Unit]\nRequiresMountsFor=%s\n' "$mount" > /etc/systemd/system/docker.service.d/nfs-share.conf
+    systemctl daemon-reload
+    if [[ $remount == yes ]]; then log "The address of the share changed: reboot"; exit "$REBOOT_NEEDED"; fi
+    log "Mounting ${from}"
+    # Here a wrong address should fail within a minute, not in a day.
+    mountpoint -q "$mount" || timeout 60 mount "$mount" || die "cannot mount ${from} — is ${what}?"
+}
+
 # ── .env handling ────────────────────────────────────────────────────────
 rand() { openssl rand -hex "$(( ($1 + 1) / 2 ))" | head -c "$1"; }
 

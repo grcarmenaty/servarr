@@ -11,27 +11,8 @@ install_docker
 
 # ── NFS mount of the shared Nextcloud directories ────────────────────────
 MOUNT=/mnt/nextcloud
-apt-get install -y -q nfs-common
-mkdir -p "$MOUNT"
-remount=no
-# After a power cut this VM boots faster than cloud-data. The mount keeps
-# trying for a day, and Docker waits for it: started without the share, it
-# would install a second, empty Nextcloud on the root disk.
-line="${CLOUDDATA_IP}:/mnt/clouddata/nextcloud ${MOUNT} nfs4 _netdev,noatime,retry=1440,x-systemd.automount,x-systemd.mount-timeout=infinity 0 0"
-if ! grep -qxF "$line" /etc/fstab; then
-    sed -i "\|[[:space:]]${MOUNT}[[:space:]]|d" /etc/fstab
-    echo "$line" >> /etc/fstab
-    # Mounted from another address: Docker is using it, so only a reboot helps.
-    if grep -q " ${MOUNT} nfs" /proc/mounts; then remount=yes; fi
-fi
-mkdir -p /etc/systemd/system/docker.service.d
-printf '[Unit]\nRequiresMountsFor=%s\n' "$MOUNT" > /etc/systemd/system/docker.service.d/nextcloud-share.conf
-systemctl daemon-reload
-if [[ $remount == yes ]]; then log "The address of cloud-data changed: reboot"; exit "$REBOOT_NEEDED"; fi
-log "Mounting ${CLOUDDATA_IP}:/mnt/clouddata/nextcloud"
-# Here a wrong address should fail within a minute, not in a day.
-mountpoint -q "$MOUNT" || timeout 60 mount "$MOUNT" \
-    || die "cannot mount the NFS share — is cloud-data deployed and running?"
+# Started without the share, it would install a second, empty Nextcloud.
+mount_nfs "${CLOUDDATA_IP}:/mnt/clouddata/nextcloud" "$MOUNT" "cloud-data deployed and running"
 [[ -d "$MOUNT/html" && -d "$MOUNT/data" ]] || die "html/ or data/ is missing on the share — deploy cloud-data again"
 
 # ── .env ─────────────────────────────────────────────────────────────────

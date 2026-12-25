@@ -10,7 +10,7 @@ require_root
 require_pve
 [[ $# -eq 0 ]] || die "this script takes no arguments (HA is set up later by 20-enable-ha.sh)"
 
-# The media disk is not backed up: large, and re-downloadable.
+# The data disk is not backed up: caches, or media that can be downloaded again.
 create_vm "$SERVARR_VMID" "$SERVARR_NAME" "$SERVARR_IP" "$SERVARR_CORES" "$SERVARR_MEMORY_MB" \
-    "$SERVARR_ROOT_GB" "$SERVARR_USER" "$DEBIAN_IMG" "${MEDIA_POOL}:${SERVARR_DATA_GB},backup=0"
+    "$SERVARR_ROOT_GB" "$SERVARR_USER" "$DEBIAN_IMG" "${MEDIA_POOL}:$(servarr_data_gb),backup=0"
 log "Next, from any node: bash deploy-guest.sh servarr"

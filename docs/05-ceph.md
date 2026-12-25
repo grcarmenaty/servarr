@@ -94,7 +94,7 @@ bash 04-create-osds.sh /dev/sdc /dev/nvme0n1p4      # and so on
 ```
 
 Each disk gets 2% of its size, at least 30 GB (`OSD_DB_GB` in `cluster.env` overrides it).
-For two 3 TB and four 1 TB disks that is about 230 GB per node. The script checks
+For four 1 TB disks that is 120 GB per node. The script checks
 the space before it wipes anything. The database is encrypted together with its disk.
 
 Which device:
@@ -116,6 +116,35 @@ power-loss protection are also noticeably slower at the small writes Ceph makes.
 What to do then: docs/07.
 
 Do it from the start. Adding a database later means recreating each disk (docs/07).
+
+### From hard disks to SSDs
+
+For the day you have three SSDs for a node (docs/20). Nothing has to stop, and the data keeps its
+three copies: the SSDs go in first, the hard disks leave afterwards. SSDs need no separate
+database, so give the script only the disk. (Worked out from Ceph's documented steps, not tried on
+real disks. Have a working backup.)
+
+One node at a time, and `HEALTH_OK` before you start:
+
+1. *Any node*: `ceph osd set noout`. Shut the node down, put in as many SSDs as there are free SATA
+   ports (two, with four hard disks on six ports), start it, `ceph osd unset noout`.
+2. *This node*, for each SSD. Look at the name with `lsblk -o NAME,SIZE,MODEL,SERIAL` first:
+   ```bash
+   bash test-disks.sh                              # used SSDs: health and wear
+   bash 04-create-osds.sh /dev/sdX
+   ```
+3. Hard disks out, **one at a time**. `ceph osd tree` shows the numbers; hard disks have class `hdd`:
+   ```bash
+   ceph osd out <id>
+   ceph -s                                         # wait for HEALTH_OK, hours
+   ceph osd safe-to-destroy osd.<id>               # must say it is safe
+   systemctl stop ceph-osd@<id> && pveceph osd destroy <id> --cleanup
+   ```
+4. With two hard disks gone, shut down again as in step 1, take them out and put in the third SSD.
+   Then remove the last two.
+5. After the third node: set `OSD_DISKS_TB` and `OSD_MEMORY_TARGET` in `cluster.env`,
+   `ceph config set osd osd_memory_target 4294967296`, copy the repo to the nodes, and **save the
+   disk keys again** (below): the new disks have new ones.
 
 ### Encryption at rest
 
@@ -231,7 +260,8 @@ bash 99-health-check.sh
 ## Capacity: never go above 55% raw
 
 `ceph df` → `%RAW USED` must stay **below 55%**. With this hardware that is
-about **5.5 TB** of data (each byte is stored three times), if all disks work. With
+about **2.2 TB** of data (each byte is stored three times) on four 1 TB disks per node, and
+3.2 TB on three SSDs of 1.92 TB. With
 fewer or uneven disks the limit is lower: `99-health-check.sh` works it out from
 `OSD_DISKS_TB` in `cluster.env` and fails above it.
 
@@ -240,16 +270,16 @@ complete copy. When a disk dies, its data can only be rebuilt on the *other
 disks of the same host*.
 
 ```
-Each node:                      10 TB, of which 2 disks have 3 TB
-One 3 TB disk dies:             7 TB left on that node
-Ceph stops rebuilding at 90%:   6.3 TB must hold the node's full copy
-6.3 of 10 TB                    63%, minus some margin because disks
+Each node:                      4 disks of 1 TB
+One dies:                       3 TB left on that node
+Ceph stops rebuilding at 90%:   2.7 TB must hold the node's full copy
+2.7 of 4 TB                     67%, minus some margin because disks
                                 never fill evenly → 55%
 ```
 
 What happens above it: at 85% per OSD Ceph warns, at 90% rebuilding stops, and
 at **95% all writes stop — for every guest, not only the one that filled the
-disk**. At 70% a single dead 3 TB disk is enough to get there.
+disk**. At 75% a single dead disk is enough to get there.
 
 - `MAX AVAIL` in `ceph df` already accounts for the three copies, but it goes
   up to the full mark. It does not know the 55% rule.

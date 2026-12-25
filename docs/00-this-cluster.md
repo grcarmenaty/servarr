@@ -13,21 +13,27 @@ What is built from what, and why it is divided this way. The steps are in
 | | 2× 10 GbE | direct cables between the nodes for Ceph (docs/02) |
 | Disks | one NVMe SSD | Proxmox itself, and later the models of a P40 (docs/18) |
 | | part of that NVMe, or an SSD of its own | the databases of the Ceph disks (docs/05) |
-| | two 3 TB + four 1 TB | Ceph, encrypted, **as far as they still work** (below) |
+| | four 1 TB hard disks | Ceph, encrypted, **as far as they still work**. Later three 1.92 TB SSDs (docs/20) |
+| | two 3 TB hard disks | go to the NAS |
 | Graphics | GTX 960 in one node | optional: a desktop VM (docs/15) |
 | | Tesla P40, **planned: one per node** | the AI server (docs/18) |
 
+And a fourth machine, the **NAS** (docs/19): the six 3 TB disks, for media and backups.
+
 ## Disk space
 
+Films, music and downloads live on the NAS. The cluster holds the rest: apps, databases, photos,
+documents. The disks of all planned guests add up to 1.9 TB.
+
 ```
-raw            3 nodes × 10 TB         = 30 TB
-three copies   30 / 3                  = 10 TB
-safe to fill   55 % of that            =  5.5 TB
+                    now: 4 × 1 TB per node      later: 3 × 1.92 TB SSD per node
+raw                 12 TB                       17.3 TB
+three copies         4 TB                        5.8 TB
+safe to fill         2.2 TB                      3.2 TB
 ```
 
-Why not all 10: with three nodes, the data of a failed disk can only be rebuilt on the
-other disks *of the same node*. A 3 TB disk is a third of its node. Fuller than
-that, one dead disk can bring all storage to a stop.
+Why not all of it: with three nodes, the data of a failed disk can only be rebuilt on the
+other disks *of the same node*. Fuller than that, one dead disk can bring all storage to a stop.
 
 ### The disks are old: test first, then plan
 
@@ -38,21 +44,21 @@ bash test-disks.sh --long        # starts the full test in all disks, 6-8 hours
 bash test-disks.sh               # afterwards: a verdict for each disk
 ```
 
-Leave out what is `BAD`. Then **spread the good disks evenly**: every node holds one complete
-copy, so the node with the least space decides for all three. Disks can move between
-machines freely at this point. Write the result into `OSD_DISKS_TB` in `cluster.env` and run
-`validate-repo.sh`:
+Leave out what is `BAD`. The good 3 TB disks go to the NAS: four at least, six are better. Then
+**spread the rest evenly**: every node holds one complete copy, so the node with the least space
+decides for all three. Disks can move between machines freely at this point. Write the result into
+`OSD_DISKS_TB` in `cluster.env` and run `validate-repo.sh`:
 
-| The weakest node has | Safe to fill | The planned guests (4.5 TB) |
+| The weakest node has | Safe to fill | The planned guests (1.9 TB) |
 |---|---|---|
-| 3 3 1 1 1 1 | 5.5 TB | fit |
-| 3 3 1 1 1 | 4.95 TB | fit |
-| 3 3 1 1 | 4.1 TB | media disk 450 GB smaller |
-| 3 1 1 1 1 | 3.25 TB | media disk 1.2 TB smaller |
-| 3 3 | 2.4 TB | media disk 2.1 TB smaller |
+| 1.92 1.92 1.92 (SSDs) | 3.2 TB | fit |
+| 1 1 1 1 | 2.2 TB | fit |
+| 3 1 1 | 1.55 TB | does not fit: one big disk among small ones helps little |
+| 1 1 1 | 1.65 TB | make `PHOTOS_DATA_GB` or `CLOUDDATA_DATA_GB` 150 GB smaller each |
+| 1 1 | 0.8 TB | not enough: buy the SSDs first |
 
-The media disk is `SERVARR_DATA_GB`, 2500 now. It is easy to enlarge later, when you
-add disks.
+**All media in the cluster instead** (`MEDIA_ON="ceph"`) adds 2.5 TB: that needs two 3 TB and four 1 TB
+disks per node, or three SSDs of 3.84 TB, and a backup target elsewhere.
 
 Guest disks are created large but only take the space they use. Their sizes add up
 to less than the safe amount, so no single guest can fill the cluster. Before
@@ -63,11 +69,11 @@ Proxmox counts in GiB and Ceph in TiB: 30 TB is shown as about 27.3 TiB.
 
 ## Memory
 
-A 64 GB node has roughly 43 GB for guests: Ceph takes 2.5 GB for each of its six
-disks, and Proxmox and the Ceph services a few more. When a node fails, the other
+A 64 GB node has roughly 48 GB for guests: Ceph takes 2.5 GB for each of its four
+disks (4 GB for each of three SSDs), and Proxmox and the Ceph services a few more. When a node fails, the other
 two have to carry its guests as well. `validate-repo.sh` checks both cases for no, one,
 two and three P40 cards in any combination of nodes, and prints what is left. With cards
-it is 2.5 GB in the worst case, so **the cluster is full**: something has to go
+it is 7.5 GB in the worst case (5.5 GB with SSDs), so **the cluster is nearly full**: something has to go
 before anything big is added.
 
 | Node | Guests by default |

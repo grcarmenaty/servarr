@@ -58,9 +58,8 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
 5. **A monitor and keyboard** for the installation. A Ryzen without integrated graphics
    shows no picture without a graphics card, so you may have to move one from node to
    node.
-6. **An external backup target**: a second machine for Proxmox Backup Server, a NAS,
-   or at least a USB disk. You need it in Phase 11, before you put real data in. If SSDs
-   will replace the hard disks: build the backup server from the old disks first (docs/09).
+6. **The NAS** (docs/19), a fourth machine for the six 3 TB disks. What to buy, and in which order:
+   docs/20. You need it before Phase 9: it holds the media and later the backups.
 
 **Checkpoint 0**: `validate-repo.sh` says ALL CHECKS PASSED.
 
@@ -129,7 +128,8 @@ bash test-disks.sh --long
 bash test-disks.sh                   # 8 hours later: the verdicts
 ```
 
-Replace or leave out what is `BAD`, move disks so that all nodes have about the same, write
+Leave out what is `BAD`. The good 3 TB disks go into the NAS. Move the others so that all nodes
+have about the same, write
 the result into `OSD_DISKS_TB` in `cluster.env` on your PC, run `validate-repo.sh` (docs/00) and
 copy the repo to the nodes again. You can
 do Phases 4 and 5 while the disks are being tested.
@@ -220,6 +220,14 @@ about 27.3 TiB raw (30 TB), if all disks work.
 
 **Checkpoint 8**: all of that happened.
 
+## The NAS
+
+Do steps 1 to 7 of docs/19, *Set it up*. You can do steps 1 to 6 any time before, for example while
+the disks are being tested.
+
+**Checkpoint NAS**: `zpool status` on the NAS says ONLINE for all disks, `pvesm status` on a node shows
+`pbs` as active, and **both keys** are in your password manager.
+
 ## Phase 9: Create the guests
 
 *Each node* (each creates only the guests planned for it in `cluster.env`):
@@ -300,9 +308,9 @@ cloud-data (202). With the default plan that is node1.
 
 Copies on `cephfs` are convenient but die with the cluster, so they do not count.
 
-1. Set up the external target and the backup job (docs/09, Backups).
-2. Put its storage name in `BACKUP_STORAGE` in `cluster.env` and copy the repo to
-   the nodes again (Phase 3).
+1. The NAS already has the nightly job (docs/19). Start it once now: *Datacenter → Backup → Run now*.
+2. No NAS? Then set up another target outside the cluster (docs/09, Backups), put its storage name in
+   `BACKUP_STORAGE` in `cluster.env` and copy the repo to the nodes again (Phase 3).
 3. **Restore one guest** from it under a new ID, look inside, and delete it. *Any
    node*, with `pbs` as the name of your storage:
    ```bash
@@ -315,8 +323,9 @@ Copies on `cephfs` are convenient but die with the cluster, so they do not count
    ```
 4. Store outside the cluster, in a password manager that does *not* run on it:
    - the root password and the disk keys from Phase 6;
-   - the encryption key of the backups and the root password of the backup server (docs/09).
+   - the encryption key of the backups and the root password of the NAS (docs/19).
      Without that key every backup is lost together with the cluster;
+   - the key of the media, `/etc/zfs/media.key` on the NAS;
    - the `.env` files of the VMs. *Any node* prints them:
      ```bash
      for g in media@10.0.0.20 cloud@10.0.0.{22..27}; do
@@ -340,12 +349,12 @@ the lines of a node's `/root/.ssh/authorized_keys` to theirs, or `deploy-guest.s
 get in.
 VMs 200, 206 and 207 come back *without* their data disk, which is not in the backup.
 Make 206 new instead (Phase 9). Give 200 and 207 a new empty disk before you start them, then
-let the deploy format it. Settings, passwords and AI chats are back; the media is not, and
-the AI model is downloaded again. (This order is worked out from the scripts and has not
+let the deploy format it. Settings, passwords and AI chats are back, the media is still on the
+NAS, and the AI model is downloaded again. (This order is worked out from the scripts and has not
 been tried on a real VM.)
 
 ```bash
-qm set 200 --scsi1 vm-pool:2500,discard=on,iothread=1,backup=0
+qm set 200 --scsi1 vm-pool:100,discard=on,iothread=1,backup=0
 qm start 200
 bash deploy-guest.sh servarr
 
