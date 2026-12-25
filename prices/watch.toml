@@ -3,6 +3,7 @@
 #   limit    tell me when it costs this much or less, in euros with VAT
 #   match    the title of a product must contain this (a regular expression) ...
 #   not      ... and must not contain this
+#   min      cheaper than this cannot be real: a fan, an empty frame, a fraud
 #   check    a reminder that is added to the message
 #
 # A page can be one product or a list of products. It works with shops that publish their
@@ -16,8 +17,9 @@
 [[item]]
 name = "SSD 1.92 TB, used, eBay"
 limit = 180
+min = 80
 match = '1[.,]92 ?TB|1920 ?GB'
-not = '\bSAS\b|NVMe|U\.2|M\.2|defe[ck]t|for parts|ohne SSD|\b[2-9]\d* ?x '
+not = '\bSAS\b|NVMe|U\.2|M\.2|ohne SSD|\b([2-9]|\d\d+) ?x |\b(240|480|960) ?GB|3[.,]84 ?TB|defe[ck]t|faulty|broken|not working|for parts|bastler|averiad|no funciona|para piezas|pour pi.ces|\bHS\b'
 check = "Data centre models only (docs/20). Ask for the output of smartctl -x with the serial number."
 [[item.source]]
 shop = "eBay, Samsung PM883"
@@ -29,8 +31,9 @@ url = "https://serverdeals.at/en/model/ssd-sata"
 [[item]]
 name = "SSD 1.92 TB, used, dealer"
 limit = 280
+min = 80
 match = '1[.,]92 ?TB'
-not = '\bSAS\b|NVMe|U\.2|M\.2|defe[ck]t|for parts|ohne SSD|\b[2-9]\d* ?x '
+not = '\bSAS\b|NVMe|U\.2|M\.2|ohne SSD|\b([2-9]|\d\d+) ?x |\b(240|480|960) ?GB|3[.,]84 ?TB|defe[ck]t|faulty|broken|not working|for parts|bastler|averiad|no funciona|para piezas|pour pi.ces|\bHS\b'
 check = "Three of the same are enough to start. Ask for hours and health."
 [[item.source]]
 shop = "servershop24.de"
@@ -51,6 +54,7 @@ url = "https://www.gekko-computer.de/en/p/Samsung-PM883-1-92TB-6G-SATA-SSD-2-5-M
 [[item]]
 name = "SSD 1.92 TB, new"
 limit = 450
+min = 150
 match = '1[.,]92 ?TB|1920 ?G'
 [[item.source]]
 shop = "Alternate"
@@ -65,8 +69,9 @@ url = "https://www.ldlc.com/es-es/ficha/PB00570034.html"
 [[item]]
 name = "SSD 3.84 TB, used"
 limit = 280
+min = 150
 match = '3[.,]84 ?TB|3840 ?GB'
-not = '\bSAS\b|NVMe|U\.2|M\.2|defe[ck]t|for parts|ohne SSD|\b[2-9]\d* ?x '
+not = '\bSAS\b|NVMe|U\.2|M\.2|ohne SSD|\b([2-9]|\d\d+) ?x |\b(240|480|960) ?GB|1[.,]92 ?TB|defe[ck]t|faulty|broken|not working|for parts|bastler|averiad|no funciona|para piezas|pour pi.ces|\bHS\b'
 check = "Under 250 is suspicious: pay only inside the platform."
 [[item.source]]
 shop = "eBay, Samsung PM883"
@@ -90,8 +95,9 @@ add_vat = 21
 [[item]]
 name = "Tesla P40 24 GB, used"
 limit = 250
+min = 120
 match = 'P40'
-not = 'cooler|k.hler|k.hlung|\bfan\b|l.fter|shroud|duct|bracket|halter|kabel|cable|adapter|defe[ck]t|for parts|bastler|P400'
+not = 'P400|defe[ck]t|faulty|broken|not working|for parts|bastler|averiad|no funciona|para piezas|pour pi.ces|\bHS\b'
 check = "The Tesla P40, not the Quadro P4000 or P400. Read docs/18 before you buy."
 [[item.source]]
 shop = "eBay"
@@ -111,6 +117,7 @@ url = "https://www.gekko-computer.de/en/p/PNY-NVIDIA-Tesla-P40-24GB-GDDR5X-PCI-e
 [[item]]
 name = "UPS 2000 VA, pure sine"
 limit = 330
+min = 150
 match = 'SPS.*2000'
 not = 'sin bater'
 check = "Also needs C13-to-C14 cords and a C14 power strip."
@@ -124,6 +131,7 @@ url = "https://todosai.com/products/salicru-sps-2000-advance-t-6a0ea000004/"
 [[item]]
 name = "Power supply 750 W"
 limit = 90
+min = 40
 match = '750'
 check = "Only needed with a P40."
 [[item.source]]

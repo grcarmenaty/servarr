@@ -85,7 +85,7 @@ on eBay that serverdeals.at collects.
 
 - **The current table**: [`prices/`](../prices). All earlier prices: `prices/history.csv`.
 - **It writes to you** in the issue *Price watch* of this repository when something reaches your
-  limit, changes by 10% or more, or when a shop has given no price three times in a row. GitHub sends
+  limit, gets at least 10% cheaper, or when the page of a shop has not worked three times in a row. GitHub sends
   that by e-mail or to its app, as set under *Settings → Notifications*.
 - **Your limits** and the shops are in [`prices/watch.toml`](../prices/watch.toml). You can edit it on the web
   page of GitHub; it then checks at once.

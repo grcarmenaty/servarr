@@ -4,13 +4,18 @@ source /repo/tests/lib.sh
 cp -r /repo/prices /tmp/prices; cd /tmp/prices || exit 1; rm -f history.csv README.md news.md
 mkdir -p /tmp/shop
 cat > /tmp/shop.py <<'PY'
-import http.server, os, sys, threading
+import http.server, os, sys, threading, time
 class H(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a): super().__init__(*a, directory="/tmp/shop")
     def log_message(self, *a): open("/tmp/requests", "a").write(f"{self.server.server_port} {self.path} {self.headers['User-Agent']}\n")
     def do_GET(self):
         if self.server.server_port == 8002 or self.path == "/blocked": self.send_error(403)
         elif self.path == "/flaky" and not os.path.exists("/tmp/tried"): open("/tmp/tried", "w"); self.send_error(503)
+        elif self.path == "/slow":
+            self.send_response(200); self.end_headers()
+            for _ in range(40): self.wfile.write(b"x"); self.wfile.flush(); time.sleep(0.2)
+        elif self.path == "/cut": self.send_response(200); self.send_header("Content-Length", "999"); self.end_headers(); self.wfile.write(b"x")
+        elif self.path == "/odd": self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf8mb4"); self.end_headers(); self.wfile.write(b"x")
         elif self.path == "/away": self.send_response(302); self.send_header("Location", "http://127.0.0.1:8001/a.html"); self.end_headers()
         else:
             if self.path == "/flaky": self.path = "/a.html"
@@ -25,7 +30,7 @@ watch() { : > watch.toml; local i="$1"; shift; printf '[[item]]\nname = "SSD"\nl
           for u in "$@"; do printf '[[item.source]]\nshop = "%s"\nurl = "http://%s"\n' "${u##*/}" "$u" >> watch.toml; done; }
 export PRICE_WATCH_PAUSE=0 A=localhost:8001
 day() { env PRICE_WATCH_DATE="$1" python3 check.py; }
-note() { grep -q ",$1,.*,$2\$" history.csv; }
+note() { grep -q ",$1,.*,$2,[0-9]*\$" history.csv; }
 
 echo "- reading"
 page a.html "$(offer 'Samsung 1.92TB SATA' 399.99)"
@@ -49,7 +54,7 @@ own() { watch 280 $A/own.html; printf "price = 'id=\"p\">([^<]+)'\nstock = 'clas
 own; check "a shop without such data, with patterns" day 2027-01-02
 check "its price" grep -q '^2027-01-02,SSD,own.html,1382.00,' history.csv
 echo '<b id="p">1.382,00 €</b><i class="red">' > /tmp/shop/own.html; watch 280 $A/evil.html $A/own.html; printf "price = 'id=\"p\">([^<]+)'\nstock = 'class=\"green\"'\n" >> watch.toml
-day 2027-01-02 > /dev/null; check "sold out there" grep -q ',own.html,,.*,sold out$' history.csv
+day 2027-01-02 > /dev/null; check "sold out there" grep -q ',own.html,,.*,sold out,280$' history.csv
 
 echo 'x.push({"n":"HP 1.92TB 2.5\" SATA","p":"310.00"});x.push({"n":"HP 1.92TB SAS","p":"9.00"})' > /tmp/shop/js.html
 watch 280 $A/js.html; echo "list = '\"n\":\"((?:[^\"\\\\]|\\\\.)+)\",\"p\":\"([\d.]+)\"'" >> watch.toml; echo "add_vat = 21" >> watch.toml
@@ -83,14 +88,59 @@ rm history.csv; watch 280 $A/a.html; day 2027-01-02 >/dev/null; check "first" te
 page a.html "$(offer 'Samsung 1.92TB SATA' 379.99)"; day 2027-01-09 >/dev/null
 refute "5% less is no news" test -e news.md
 check "but it is in the table" grep -q '| -5% |' README.md
-page a.html "$(offer 'Samsung 1.92TB SATA' 300)"; day 2027-01-16 >/dev/null; check "21% less is" grep -q '379.99 € → 300.00 € (-21%)' news.md
+page a.html "$(offer 'Samsung 1.92TB SATA' 300)"; day 2027-01-16 >/dev/null; check "21% less is" grep -q 'got cheaper: 300.00 €, was 379.99 €' news.md
 page a.html "$(offer 'Samsung 1.92TB SATA' 275)"; day 2027-01-23 >/dev/null; check "at the limit" grep -q 'is at your limit\*\*: 275.00 €.*Ask for SMART' news.md
 check "and BUY in the table" grep -qF '**BUY**' README.md
 day 2027-01-30 >/dev/null; refute "said once, not every week" test -e news.md
 rm /tmp/shop/a.html; watch 280 $A/a.html $A/list.html
-for d in 02-06 02-13; do day 2027-$d >/dev/null; done; refute "a missing page is no news at first" grep -q 'three times' news.md
-day 2027-02-20 >/dev/null; check "the third time it is" grep -q 'a.html has given no price' news.md
-day 2027-02-27 >/dev/null; refute "said once" grep -q 'has given no price' news.md
+for d in 02-06 02-13; do day 2027-$d >/dev/null; done; refute "a missing page is no news at first" grep -q 'has not worked' news.md
+day 2027-02-20 >/dev/null; check "the third time it is" grep -q 'page of a.html for .* has not worked three times' news.md
+day 2027-02-27 >/dev/null; refute "said once" grep -q 'has not worked' news.md
+
+echo "- the limits of a normal year"
+run() { page x.html "$(offer 'x 1.92' "$2" "${4:-InStock}")"; page y.html "$(offer 'y 1.92' 276)"; watch "$3" $A/x.html $A/y.html; day "2027-$1" >/dev/null; }
+rm -f history.csv; run 03-06 200 180; run 03-13 200 180 SoldOut; check "the cheapest shop fails: shown" grep -q '| +38% |' README.md
+run 03-20 200 180; refute "and comes back: no false news" test -e news.md
+run 03-27 170 180; check "at the limit" grep -q 'at your limit' news.md
+run 04-03 190 180; run 04-10 175 180; check "again after a pause: said again" grep -q 'at your limit' news.md
+run 04-17 174 180; refute "still there: not again" test -e news.md
+run 04-24 150 180; check "much cheaper still: said" grep -q 'at your limit.*150.00' news.md
+run 05-01 200 180; run 05-08 200 210; check "you raise the limit above the price: said" grep -q 'at your limit' news.md
+run 05-08 200 210; refute "a second run that day does not repeat it" test -e news.md
+check "but keeps one set of rows" test "$(grep -c ^2027-05-08 history.csv)" -eq 2
+printf '<html>x</html>' > /tmp/shop/x.html; watch 280 $A/odd $A/y.html; check "a page in an unknown encoding does not stop the others" day 2027-05-15
+check "history without the newer column still works" bash -c "cut -d, -f1-7 history.csv > h && mv h history.csv && PRICE_WATCH_DATE=2027-05-22 python3 check.py"
+
+echo "- odd pages"
+rm -f history.csv; page x.html "$(offer 'Fan for 1.92' 25)"; watch 280 $A/x.html $A/y.html; sed -i 's/^limit/min = 80\nlimit/' watch.toml; day 2027-06-05 >/dev/null
+check "a fan is not a bargain" note x.html 'nothing that fits'
+page x.html '{"@type":"Product","name":"1.92","offers":[{"@type":"Offer","availability":"https://schema.org/OutOfStock","priceSpecification":[{"@type":"UnitPriceSpecification","price":"150.00","priceCurrency":"EUR"}]}]}'
+watch 280 $A/x.html $A/y.html; day 2027-06-05 >/dev/null; check "sold out, price one level deeper" note x.html 'sold out'
+sed -i 's/OutOf/In/' /tmp/shop/x.html; day 2027-06-05 >/dev/null; check "in stock" grep -q '^2027-06-05,SSD,x.html,150.00' history.csv
+echo '<b id="p">Preis auf Anfrage</b><i class="green">' > /tmp/shop/own.html; own
+printf '[[item.source]]\nshop = "y"\nurl = "http://%s/y.html"\n' $A >> watch.toml; check "price on request does not stop the others" day 2027-06-05
+check "and has no price" note own.html 'nothing that fits'
+echo '<b id="p">250,00 €</b><i class="green">' > /tmp/shop/own.html; own; echo 'add_vat = 21' >> watch.toml; day 2027-06-05 >/dev/null; check "VAT is added there too" grep -q ',own.html,302.50,' history.csv
+watch 280 $A/slow $A/cut $A/y.html; check "slow and cut pages do not stop the others" env PRICE_WATCH_PAGE_TIME=1 PRICE_WATCH_DATE=2027-06-05 python3 check.py
+check "slow" note slow 'too slow'
+rm history.csv; run 07-03 170 180; for d in 07-10 07-17; do run $d 170 180 SoldOut; done; sed -i 's/276/290/' /tmp/shop/y.html; run 07-24 172 180; check "a new offer after weeks without one: said" grep -q 'at your limit' news.md
+rm history.csv; watch 280 $A/never $A/y.html; for d in 1 2 3; do day 2027-08-0$d >/dev/null; done; check "a page that never worked is reported too" grep -q 'has not worked' news.md
+check "numbers" python3 - <<'PY'
+from check import number as n
+for t, w in {"1.478,21": 1478.21, "1,478.21 EUR": 1478.21, "1 478,21 €": 1478.21, "399.99": 399.99, "1.478": 1478, "99,9": 99.9, "199.9900": 199.99, "340.909091": 340.909091, "ab 382,00 € inkl. 19% MwSt": 382, "1478.21": 1478.21, "": None, None: None, "x": None, 250: 250}.items(): assert n(t) == w, (t, n(t))
+PY
+check "the filters of the real list" python3 - <<'PY'
+import re, tomllib
+I = {i["name"]: i for i in tomllib.load(open("/repo/prices/watch.toml", "rb"))["item"]}
+def ok(item, title): i = I[item]; return bool(re.search(i["match"], title, re.I)) and not re.search(i.get("not", "(?!)"), title, re.I)
+P, S, B = "Tesla P40 24 GB, used", "SSD 1.92 TB, used, eBay", "SSD 3.84 TB, used"
+for t in ("Nvidia Tesla P40 24GB GPU GDDR5 PCIE x16 Accelerator Card 900-2G610-0000-000", "NVIDIA Tesla P40 24GB con kit de ventilador"): assert ok(P, t), t
+for t in ("NVIDIA Tesla P40 24GB faulty", "Tesla P40 defekt", "Tesla P40 no funciona", "Nvidia Quadro P400"): assert not ok(P, t), t
+for t in ('SAMSUNG PM883 MZ-7LH1T90 1,92TB SATA 6,0Gbps 2,5in SSD', "Kingston DC500M 1.92TB Enterprise SSD SATA 2.5\" SEDC500M/1920G"): assert ok(S, t), t
+for t in ("PM883 240GB 480GB 960GB 1.92TB 3.84TB SATA", "1.92TB SAS SSD", "HP 1.92TB NVMe U.2", "Samsung PM883 960GB", "10x 1.92TB SATA"): assert not ok(S, t), t
+assert ok(B, "Micron 5300 PRO 3.84TB 3840GB 2.5\" SATA") and not ok(B, "1.92TB / 3.84TB SATA SSD")
+for i in I.values(): assert 0 < i["min"] < i["limit"], i["name"]
+PY
 
 echo "- the real list"
 check "is complete" python3 - <<'PY'

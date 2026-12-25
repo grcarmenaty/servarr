@@ -29,19 +29,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}      # the newest state, not that of the event: another run may have saved prices
       - name: Look at the prices
         run: |
           python3 prices/check.py
           cat prices/README.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Save them
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add prices/history.csv prices/README.md
-          git diff --cached --quiet && exit 0
-          git commit -qm "Prices of $(TZ=Europe/Madrid date +%F)"
-          # someone may have pushed in the meantime
-          git push -q || { git pull -q --rebase && git push -q; }
+      # Before saving: if this fails, the next run says it again.
       - name: Tell the owner if there is news
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,3 +48,12 @@ jobs:
           else
             gh issue create --title "Price watch" --assignee "$GITHUB_REPOSITORY_OWNER" --body-file prices/news.md
           fi
+      - name: Save them
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prices/history.csv prices/README.md
+          git diff --cached --quiet && exit 0
+          git commit -qm "Prices of $(TZ=Europe/Madrid date +%F)"
+          # someone may have pushed in the meantime
+          git push -q || { git pull -q --rebase && git push -q; }
