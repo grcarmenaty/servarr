@@ -19,8 +19,9 @@ For VMs you make yourself:
 
 - **Storage: `vm-pool`**, with *Discard* on, so deleted data is given back.
 - **CPU type**: `host` is only safe for live migration when all three CPUs are
-  the same model. Otherwise use `x86-64-v3` or `x86-64-v2-AES`. For the
-  scripts, set `VM_CPU_TYPE` in `cluster.env` before creating guests.
+  the same model (`lscpu | grep 'Model name'` on each). Otherwise use `x86-64-v3`, which every
+  Ryzen has. That is what the scripts use (`VM_CPU_TYPE` in `cluster.env`). If you change it to
+  `host`, they compare the nodes and stop before they create a VM that could crash when it moves.
 - Install `qemu-guest-agent` in the VM and enable it under *Options*: clean
   shutdowns, and the IP address shows in the GUI.
 - Keep ISO images on `cephfs`, so every node sees them.

@@ -52,6 +52,15 @@ log "2/5 Updating system packages"
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get -y dist-upgrade
 apt-get -y install chrony lsscsi smartmontools
+# Corrections for the processor itself. Old boards no longer get them as BIOS updates.
+case "$(sed -n 's/^vendor_id.*: //p' /proc/cpuinfo | head -1)" in
+    GenuineIntel) ucode=intel-microcode ;;
+    AuthenticAMD) ucode=amd64-microcode ;;
+    *) ucode="" ;;
+esac
+if [[ -n "$ucode" ]]; then
+    apt-get -y install "$ucode" || warn "no ${ucode}: add non-free-firmware to Components in /etc/apt/sources.list.d/debian.sources and run this again"
+fi
 
 # ---------------------------------------------------------------------------
 log "3/5 Writing cluster nodes to /etc/hosts"

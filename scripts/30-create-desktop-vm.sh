@@ -79,6 +79,7 @@ runcmd:
 EOF
 rm -f "$KEYS"
 
+check_cpu_type
 log "Creating desktop VM ${VMID} (${NAME}): ${CORES} cores, ${MEM} MB RAM, ${DISK_GB} GB disk"
 qm create "$VMID" \
     --name "$NAME" \

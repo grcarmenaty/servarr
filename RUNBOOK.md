@@ -55,9 +55,9 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
 4. **Label** in each machine: the system disk, the 1 GbE port, the two 10 GbE ports.
    The system disk is the NVMe SSD. Decide where the Ceph databases go: on a free part of
    it, or on an SSD of their own (docs/05).
-5. **A monitor and keyboard** for the installation. A Ryzen without integrated graphics
-   shows no picture without a graphics card, so you may have to move one from node to
-   node.
+5. **A monitor and keyboard** for the installation. Most Ryzen 7 have no graphics of their own (only
+   those with a *G* in the name, and the 7000 series and later). Such a machine shows a picture only with
+   a graphics card, so you may have to move one from node to node.
 6. **The NAS** (docs/19), a fourth machine for the six 3 TB disks. What to buy, and in which order:
    docs/20. You need it before Phase 9: it holds the media and later the backups.
 
@@ -67,9 +67,10 @@ Gateway and DNS: 10.0.0.254. Domain: `home.lan`.
 
 | Setting | Value |
 |---------|-------|
-| SVM (virtualisation) | on |
-| IOMMU | on |
-| Above 4G Decoding | on (needed later for a Tesla P40) |
+| SVM (virtualisation; on Intel: VT-x) | on |
+| IOMMU (on Intel: VT-d) | on, not *Auto* |
+| Above 4G Decoding | on (needed later for a Tesla P40). **Not there? Then this board cannot take one** |
+| Power Supply Idle Control | *Typical Current Idle*, if the setting is there. Ryzen of the first generation can freeze when idle without it |
 | CSM (legacy boot) | off, so that Proxmox installs in UEFI mode |
 | Secure Boot | off |
 | SATA mode | AHCI |

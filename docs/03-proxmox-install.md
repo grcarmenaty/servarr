@@ -20,9 +20,12 @@ every parameter and the non-default paths.
 
 Enter setup (usually `Del`/`F2` at power-on):
 
-- **SVM / AMD-V** (CPU virtualization): *Enabled* — mandatory, VMs
-  won't start without it.
-- **IOMMU / AMD-Vi**: *Enabled* (needed later for a Tesla P40).
+- **SVM** (virtualization): *Enabled* — mandatory, VMs
+  won't start without it. (On Intel: *VT-x*.)
+- **IOMMU**: *Enabled*, not *Auto* (needed later for a Tesla P40). Often under *AMD CBS → NBIO*.
+  (On Intel: *VT-d*.)
+- **Power Supply Idle Control**: *Typical Current Idle*, if the board has it (*AMD CBS*). Ryzen of the
+  first generation can freeze when idle without it.
 - **Above 4G Decoding**: *Enabled* (the same).
 - **CSM** (legacy boot): *Disabled*, so that Proxmox installs in UEFI mode. Changing this
   later means installing the node again.

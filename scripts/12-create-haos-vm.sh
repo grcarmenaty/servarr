@@ -17,6 +17,7 @@ should_create "$HAOS_VMID" haos || exit 0
 require_ceph_pool "$VM_POOL"
 
 URL="https://github.com/home-assistant/operating-system/releases/download/${HAOS_VERSION}/haos_ova-${HAOS_VERSION}.qcow2.xz"
+check_cpu_type
 IMG="/var/lib/vz/template/cloud/haos_ova-${HAOS_VERSION}.qcow2"
 if [[ ! -f "$IMG" ]]; then
     log "Downloading Home Assistant OS ${HAOS_VERSION}"

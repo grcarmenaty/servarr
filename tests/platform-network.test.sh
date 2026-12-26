@@ -53,6 +53,7 @@ printf '#!/bin/bash\n' > /tmp/stubs/chronyc; chmod +x /tmp/stubs/chronyc
 cp /etc/hosts /tmp/hosts; umount /etc/hosts 2>/dev/null
 sed 's#/etc/hosts#/tmp/hosts#g' 01-post-install.sh > 01-test.sh     # docker mounts /etc/hosts, sed -i cannot replace it
 check "post-install runs" bash 01-test.sh
+check "post-install: corrections for the processor" called 'apt-get -y install (intel|amd64)-microcode'
 check "post-install: enterprise repos disabled" test "$(grep -l '^Enabled: false' $S/pve-enterprise.sources $S/ceph.sources | wc -l)" -eq 2
 check "post-install: popup removed" bash -c "! grep -q 'res === null' $JS"
 check "post-install: result is one valid condition" bash -c "tr -d '\n ' < $JS | grep -qF 'if(false/*no-nag*/){'"

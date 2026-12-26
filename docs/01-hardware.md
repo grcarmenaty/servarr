@@ -1,7 +1,7 @@
 # 01 — Hardware Requirements (Scrap Edition)
 
 > **Note:** this page is generic reference for salvage builds. The
-> concrete plan for *our* nodes (64 GB / Ryzen 7 / 2×10 GbE / 6 disks)
+> concrete plan for *our* nodes (64 GB / Ryzen 7 / 2×10 GbE / 4 disks, and a NAS)
 > is in `docs/00-this-cluster.md` — our hardware clears every minimum
 > here with room to spare.
 

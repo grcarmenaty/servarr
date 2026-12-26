@@ -37,7 +37,7 @@ space that needs).
 | Disks | the six 3 TB disks of the nodes, if they pass the test (docs/00). At least four |
 | Places | six 3.5 inch bays, six SATA ports, six power plugs |
 | System | a small SSD of its own |
-| Memory | 16 GB |
+| Memory | 16 GB at least. Ours has 32 GB: ZFS uses the rest to keep often-read data in memory |
 | Network | 1 GbE is enough: about 110 MB/s, several films at once. A first backup of 1 TB takes about 3 hours |
 
 ### Where the disks come from

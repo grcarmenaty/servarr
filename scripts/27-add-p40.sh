@@ -28,7 +28,7 @@ if [[ "${1:-}" == --check ]]; then
     if [[ -d /sys/firmware/efi ]]; then good "starts in UEFI mode"
     else fixme "starts in legacy BIOS mode; 'Above 4G Decoding' needs UEFI with CSM off, so this node must be reinstalled (docs/18)"; fi
     if compgen -G '/sys/kernel/iommu_groups/*' >/dev/null; then good "IOMMU is on"
-    else fixme "the IOMMU is off: enable SVM and IOMMU in the BIOS"; fi
+    else fixme "the IOMMU is off: switch on SVM and IOMMU (AMD) or VT-d (Intel) in the BIOS"; fi
     # A new card can renumber the slots, and unpinned port names follow the slot.
     loose=""
     for dev in /sys/class/net/*/device; do
@@ -112,7 +112,7 @@ if [[ -z "$(guest_conf "$ID")" ]]; then
     fi
     # Ubuntu: it packages the 580 driver, Debian 13 does not. No ballooning:
     # memory of a VM with a card is fixed.
-    VM_CPU_TYPE=host create_vm "$ID" "$NAME" "${GPU_IPS[$I]}" "$GPU_CORES" "$GPU_MEMORY_MB" \
+    VM_CPU_TYPE=host MOVES_NEVER=1 create_vm "$ID" "$NAME" "${GPU_IPS[$I]}" "$GPU_CORES" "$GPU_MEMORY_MB" \
         "$GPU_ROOT_GB" "$CLOUD_USER" "$UBUNTU_IMG" "${GPU_STORAGE}:${GPU_MODELS_GB},backup=0" \
         --machine q35 --bios ovmf --efidisk0 "${VM_POOL}:1,efitype=4m,pre-enrolled-keys=0" --balloon 0 \
         --hostpci0 "mapping=${NAME},pcie=1"

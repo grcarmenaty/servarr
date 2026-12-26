@@ -10,8 +10,12 @@ name: Price watch
 
 on:
   schedule:
-    - cron: "43 9 * * 6"          # Saturdays; GitHub may start it a little late
+    - cron: "43 9 * * 6"          # Saturdays
       timezone: "Europe/Madrid"
+    # GitHub starts these late when it is busy, or not at all. The next two (in UTC) do
+    # nothing if there was a check today or yesterday.
+    - cron: "27 14 * * 6"
+    - cron: "11 8 * * 0"
   workflow_dispatch:              # the button "Run workflow"
   push:                           # and right after a change of the limits
     branches: [main]
@@ -31,12 +35,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}      # the newest state, not that of the event: another run may have saved prices
+      - name: Is it time?
+        id: due
+        run: |
+          last="$(grep -o '^20[0-9-]*' prices/history.csv | sort | tail -1)" || true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [[ "$last" > "$(date -d '2 days ago' +%F)" ]]; then
+            echo "Checked on $last already."
+          else
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
       - name: Look at the prices
+        if: steps.due.outputs.yes
         run: |
           python3 prices/check.py
           cat prices/README.md >> "$GITHUB_STEP_SUMMARY"
       # Before saving: if this fails, the next run says it again.
       - name: Tell the owner if there is news
+        if: steps.due.outputs.yes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -49,6 +64,7 @@ jobs:
             gh issue create --title "Price watch" --assignee "$GITHUB_REPOSITORY_OWNER" --body-file prices/news.md
           fi
       - name: Save them
+        if: steps.due.outputs.yes
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

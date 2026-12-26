@@ -7,7 +7,7 @@ What is built from what, and why it is divided this way. The steps are in
 
 | Part | Per node | Use |
 |------|----------|-----|
-| CPU | Ryzen 7 class | set `VM_CPU_TYPE` if the three are not the same model |
+| CPU | Ryzen 7 class, **different models** | the VMs use only what all of them have (`VM_CPU_TYPE`), so they can move freely |
 | Memory | 64 GB | see *Memory* |
 | Network | 1× 1 GbE | home network, guests, Proxmox web page |
 | | 2× 10 GbE | direct cables between the nodes for Ceph (docs/02) |
@@ -18,7 +18,7 @@ What is built from what, and why it is divided this way. The steps are in
 | Graphics | GTX 960 in one node | optional: a desktop VM (docs/15) |
 | | Tesla P40, **planned: one per node** | the AI server (docs/18) |
 
-And a fourth machine, the **NAS** (docs/19): the six 3 TB disks, for media and backups.
+And a fourth machine, the **NAS** (docs/19): the six 3 TB disks, for media and backups, with 32 GB of memory.
 
 ## Disk space
 
@@ -34,6 +34,18 @@ safe to fill         2.2 TB                      3.2 TB
 
 Why not all of it: with three nodes, the data of a failed disk can only be rebuilt on the
 other disks *of the same node*. Fuller than that, one dead disk can bring all storage to a stop.
+
+### Every machine is a little different: list them
+
+*Each machine*, also from a live USB stick. It reads only, and leaves out serial numbers:
+
+```bash
+bash show-hardware.sh
+```
+
+It shows processor, memory, slots, network ports (SFP+ or RJ45), graphics and disks, and what will be
+a problem. Fast or slow processors matter little here, with one exception: put the AI server
+(`GUEST_NODE[207]`) on the fastest one as long as no node has a P40.
 
 ### The disks are old: test first, then plan
 

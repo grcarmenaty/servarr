@@ -142,6 +142,16 @@ assert ok(B, "Micron 5300 PRO 3.84TB 3840GB 2.5\" SATA") and not ok(B, "1.92TB /
 for i in I.values(): assert 0 < i["min"] < i["limit"], i["name"]
 PY
 
+echo "- the job on GitHub"
+python3 -c "import yaml;j=yaml.safe_load(open('/repo/.github/workflows/price-watch.yml'));open('/tmp/due','w').write([s for s in j['jobs']['check']['steps'] if s.get('id')=='due'][0]['run'])"
+due() { mkdir -p /tmp/w/prices; : > /tmp/out; printf 'date,item\n2020-01-01,x\n%s,x\n' "$(date -d "$2" +%F)" > /tmp/w/prices/history.csv; (cd /tmp/w && GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT=/tmp/out bash -e /tmp/due); grep -q yes /tmp/out; }
+check "checks after a week" due schedule '7 days ago'
+refute "the backup time does nothing after a check today" due schedule today
+refute "nor after one yesterday" due schedule yesterday
+check "but it does after two days" due schedule '2 days ago'
+check "a changed limit is always checked at once" due push today
+rm /tmp/w/prices/history.csv; check "the very first time" bash -c 'cd /tmp/w; : > /tmp/out; GITHUB_EVENT_NAME=schedule GITHUB_OUTPUT=/tmp/out bash -e /tmp/due; grep -q yes /tmp/out'
+
 echo "- the real list"
 check "is complete" python3 - <<'PY'
 import re, tomllib

@@ -322,10 +322,10 @@ renaming it here is fine; editing it in place also changes what you seed.
 
 ## Transcoding note
 
-The VM has no GPU, so Jellyfin transcodes on the CPU. Prefer **direct play**
-(clients that support the format) and it rarely matters. If it does, pass a cheap
-Intel or NVIDIA card through to the VM, but that ties the VM to one node: no live
-migration and no HA.
+Jellyfin converts a video only if the device that plays it cannot handle the format. Prefer **direct
+play**, and it rarely happens. If it does, the processor does the work: fine for one or two films in
+1080p, hard for 4K. Most Ryzen 7 have no video unit that could help. A cheap Intel or NVIDIA card
+passed through to the VM does it easily, but ties the VM to one node: no live migration and no HA.
 
 ## Updates
 

@@ -19,7 +19,8 @@ databases makes up for some of it.
 - The UPS also needs C13-to-C14 cords for the PCs, and a C14 power strip for router and switch. It
   carries about 1,100 W of PC power supplies: fine now, **too little for three P40s at full power.**
 - **Check the NAS machine**: six 3.5 inch places with some airflow, six SATA ports next to its system
-  SSD, six SATA power plugs, 16 GB of memory, a picture during the installation.
+  SSD, six SATA power plugs, a picture during the installation. Its 32 GB of memory
+  are more than enough.
 - Plugs from a Molex adapter are fine if they are crimped. Moulded ones have burned.
 
 <details><summary>If you had to buy a NAS: about 720 €</summary>
@@ -80,7 +81,7 @@ card itself exists only used. Read docs/18 before you buy: the case has to take 
 
 ## Watching the prices
 
-**GitHub looks every Saturday morning**, for free: at used-hardware dealers, new shops, and the offers
+**GitHub looks every Saturday**, for free, or on Sunday if it was too busy: at used-hardware dealers, new shops, and the offers
 on eBay that serverdeals.at collects.
 
 - **The current table**: [`prices/`](../prices). All earlier prices: `prices/history.csv`.

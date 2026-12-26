@@ -34,4 +34,18 @@ check "with the address that failed" said 'download failed: https://cloud.debian
 refute "no VM is made from it" called 'qm create'
 check "the next run downloads again" bash 14-create-photos-vm.sh
 refute "unknown arguments are refused" bash 10-create-servarr-vm.sh --ha
+echo "- processors"
+check "VMs use what all Ryzens have in common" bash -c "bash 14-create-photos-vm.sh; . ./lib.sh; [[ \$VM_CPU_TYPE == x86-64-v3 ]]"
+cat > /tmp/stubs/pvesh <<'S'
+#!/bin/bash
+[ -n "$MODELS" ] || exit 1
+m="$(cut -d, -f"${2//[!0-9]/}" <<<"$MODELS")"; echo "{\"cpuinfo\":{\"model\":\"$m\"}}"
+S
+chmod +x /tmp/stubs/pvesh
+host() { MODELS="$1" VM_CPU_TYPE=host bash -c '. ./lib.sh; VM_CPU_TYPE=host; check_cpu_type'; }
+refute "type host on different models stops" host "Ryzen 7 1700,Ryzen 7 3700X,Ryzen 7 3700X"
+check "and says what to set" said 'VM_CPU_TYPE="x86-64-v3"'
+check "on three equal ones it is fine" host "Ryzen 7 3700X,Ryzen 7 3700X,Ryzen 7 3700X"
+check "nodes that do not answer do not block" host ""
+check "a GPU worker may have type host" env MODELS="a,b,c" bash -c '. ./lib.sh; VM_CPU_TYPE=host MOVES_NEVER=1 check_cpu_type'
 finish

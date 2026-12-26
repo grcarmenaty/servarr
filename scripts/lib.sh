@@ -115,6 +115,7 @@ create_vm() {
     shift 8; if [[ $# -gt 0 ]]; then shift; fi
     should_create "$id" "$name" || return 0
     require_ceph_pool "$VM_POOL"
+    check_cpu_type
     local img keys
     img="$(fetch_image "$url")"
     keys="$(guest_keyfile)"
@@ -235,4 +236,18 @@ servarr_data_gb() {
         ceph) echo "${SERVARR_DATA_GB:-2500}" ;;
         *)    die "MEDIA_ON in cluster.env must be nas or ceph" ;;
     esac
+}
+
+# check_cpu_type: VMs with the CPU type "host" can crash when they move to a node with another
+# processor. Stop before any is created that way. Nodes that do not answer are left out.
+check_cpu_type() {
+    [[ "$VM_CPU_TYPE" == host && -z "${MOVES_NEVER:-}" ]] || return 0
+    local n models
+    models="$(for n in "${NODE_NAMES[@]}"; do
+        pvesh get "/nodes/${n}/status" --output-format json 2>/dev/null \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["cpuinfo"]["model"])' 2>/dev/null || true
+    done | sort -u)"
+    [[ "$(grep -c . <<<"$models")" -le 1 ]] || die "the nodes have different processors:
+${models}
+Set VM_CPU_TYPE=\"x86-64-v3\" in cluster.env and copy it to all nodes, or VMs can crash when they move (docs/06)"
 }

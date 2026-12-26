@@ -23,7 +23,7 @@ CONF=/etc/modprobe.d/gpu-passthrough.conf
 ALL_IDS="$({ tr , '\n' <<<"$IDS"; sed -n 's/^options vfio-pci ids=//p' "$CONF" 2>/dev/null | tr , '\n' || true; } | sort -u | paste -sd, -)"
 
 compgen -G '/sys/kernel/iommu_groups/*' >/dev/null \
-    || die "the IOMMU is off: enable SVM and IOMMU in the BIOS (RUNBOOK Phase 1), then retry"
+    || die "the IOMMU is off: switch on SVM and IOMMU (AMD) or VT-d (Intel) in the BIOS (RUNBOOK Phase 1), then retry"
 
 # Everything in the card's IOMMU group moves to the VM together with it.
 others=""
@@ -38,7 +38,7 @@ done
 if [[ -n "$others" ]]; then
     warn "these devices share the card's IOMMU group and would be lost to the host:"
     printf '%s' "$others" >&2
-    die "move the card to another slot (usually the one wired to the CPU) and retry"
+    die "move the card to another slot (usually the top one, wired to the CPU) and retry"
 fi
 
 # 0300 is a card with a screen output. A Tesla (0302) has none.
