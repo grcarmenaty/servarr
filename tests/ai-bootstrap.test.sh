@@ -20,13 +20,17 @@ check "a key for each of the four clients" test "$(sort -u secrets/llama_keys | 
 check "the router's key is one of them" grep -qxF "$(sed -n 's/^LLAMA_KEY_ROUTER=//p' .env)" secrets/llama_keys
 check "keys are private" test "$(stat -c %a secrets/llama_keys)" = 600
 check "fetches the model" called 'fetch local-main'
+check "and the decision model" called 'fetch decider'
+check "which has a key of its own" grep -qxF "$(sed -n 's/^DECIDER_KEY=//p' .env)" secrets/decider_keys
+refute "that does not open the chat models" grep -qxF "$(cat secrets/decider_keys)" secrets/llama_keys
+check "its name carries the checksum of its file" bash -c 'sha="$(awk "\$2 == \"decider\" {print \$7}" models.tsv)"; [[ ${#sha} == 64 ]] && grep -qx "LLAMA_ARG_ALIAS=.*-${sha:0:8}" models/decider.env'
 k="$(cat secrets/llama_keys)"
 sum() { grep '^ROUTER_CONFIG_SUM=' .env; }
 s1="$(sum)"; boot >/dev/null 2>&1
 check "same settings, same checksum: nothing restarts" test "$(sum)" = "$s1"
 echo '# edited' >> haproxy.cfg; boot >/dev/null 2>&1
 check "an edited router config restarts the router" test "$(sum)" != "$s1"
-check "compose uses the checksums" test "$(grep -c '_CONFIG_SUM' docker-compose.yml)" -eq 2
+check "compose uses the checksums" test "$(grep -c '_CONFIG_SUM' docker-compose.yml)" -eq 3
 old="$(grep '^LLAMA_KEY_' .env)"; s1="$(grep '^LLAMA_CONFIG_SUM=' .env)"
 sed -i '/^LLAMA_KEY_AIOPS=/d' .env; : > "$CALLS"; boot >/dev/null 2>&1
 keys="$(grep '^LLAMA_KEY_' .env)"

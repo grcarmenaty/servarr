@@ -5,6 +5,7 @@
 # Access:
 #   router :8080/1    API key per client (secrets/llama_keys)
 #   router :8404      status page, read-only
+#   decider :8082     only the maintenance agent has its key (docs/17)
 #   Open WebUI :3000  accounts; its /api takes per-user keys
 #   Wyoming :10300/1  no login exists in that protocol; LAN only
 
@@ -42,6 +43,20 @@ services:
     volumes:
       - /mnt/models/gguf:/models:ro
       - ./secrets/llama_keys:/run/secrets/llama_keys:ro
+
+  decider: # answers typed questions for the maintenance agent, docs/17
+    image: ghcr.io/ggml-org/llama.cpp:server-b13642
+    container_name: decider
+    restart: unless-stopped
+    labels: # recreates the container when the key changes
+      config-sum: ${DECIDER_CONFIG_SUM:-}
+    command: --api-key-file /run/secrets/decider_keys
+    env_file: ./models/decider.env
+    ports:
+      - "8082:8080"
+    volumes:
+      - /mnt/models/gguf:/models:ro
+      - ./secrets/decider_keys:/run/secrets/decider_keys:ro
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:v0.14.3

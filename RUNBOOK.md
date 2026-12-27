@@ -391,7 +391,16 @@ bash 18-create-aiops-lxc.sh
 ```
 
 It watches the cluster, alerts your phone, and has the local AI write a daily
-report. It is read-only until you decide otherwise (docs/17).
+report. It also decides what it *would* do about each problem, and only records it.
+What it may do alone, and when, is up to you (docs/17).
+
+The decision model has to pass an exam once, about 10 minutes. On the node that runs LXC 109:
+
+```bash
+pct exec 109 -- aiops exam
+```
+
+Then answer *Right* or *Wrong* when it asks on your phone. After a month, read *The stages* in docs/17.
 
 It did not exist in Phase 10, so put it under HA now. *Any node*:
 
@@ -399,8 +408,9 @@ It did not exist in Phase 10, so put it under HA now. *Any node*:
 bash 20-enable-ha.sh
 ```
 
-**Checkpoint 13**: the self-test at the end says `ok` three times, and your phone
-got the test message.
+**Checkpoint 13**: the self-test at the end says `ok` five times, your phone got the test
+message, and `pct exec 109 -- aiops status` shows stage 0 and the result of the exam. If it failed, go on:
+docs/17 says what that means.
 
 ## Phase 14: When a Tesla P40 arrives
 

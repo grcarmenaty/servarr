@@ -18,7 +18,7 @@ APP=/opt/ai
 mkdir -p "$APP/secrets" /mnt/models/{gguf,whisper,piper}
 tar -C "$APP" -xf /root/ai.tar
 [[ -f "$APP/.env" ]] || (umask 077; echo "AI_ROLE=front" > "$APP/.env")
-for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY; do
+for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY DECIDER_KEY; do
     grep -q "^$key=" "$APP/.env" || echo "$key=$(openssl rand -hex 24)" >> "$APP/.env"
 done
 id -u llama >/dev/null 2>&1 || useradd --system --home-dir "$APP" --shell /usr/sbin/nologin llama
@@ -37,10 +37,12 @@ if [[ ! -x "$APP/llama-$LLAMA_BUILD/llama-server" ]]; then
     rm -rf "$tmp"
 fi
 sed 's|=/models/|=/mnt/models/gguf/|' "$APP/models/cpu.env" > "$APP/llama.env"
+sed 's|=/models/|=/mnt/models/gguf/|' "$APP/models/decider.env" > "$APP/decider.env"
 sed -n 's/^LLAMA_KEY_[A-Z]*=//p' "$APP/.env" > "$APP/secrets/llama_keys"
+sed -n 's/^DECIDER_KEY=//p' "$APP/.env" > "$APP/secrets/decider_keys"
 chown -R llama:llama "$APP/secrets"
 chmod 700 "$APP/secrets"
-(cd "$APP" && bash fetch-models.sh local-main)
+(cd "$APP" && bash fetch-models.sh local-main && bash fetch-models.sh decider)
 cat > /etc/systemd/system/llama.service <<EOF
 [Unit]
 Description=llama.cpp model server (the small model on the CPU)
@@ -86,6 +88,23 @@ venv() { # venv <name> <package==version>
 venv open-webui "open-webui==$WEBUI_VERSION"
 venv whisper "wyoming-faster-whisper==$WHISPER_VERSION"
 venv piper "wyoming-piper==$PIPER_VERSION"
+# The decision model of the maintenance agent (docs/17), with a key of its own.
+cat > /etc/systemd/system/decider.service <<EOF
+[Unit]
+Description=llama.cpp decision model (docs/17)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=llama
+EnvironmentFile=$APP/decider.env
+ExecStart=$APP/llama-$LLAMA_BUILD/llama-server --host 0.0.0.0 --port 8082 --api-key-file $APP/secrets/decider_keys
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
 mkdir -p "$APP/open-webui/data"
 chown -R webui:webui "$APP/open-webui/data"
 chown -R wyoming:wyoming /mnt/models/whisper /mnt/models/piper
@@ -132,8 +151,8 @@ WorkingDirectory=$APP/open-webui/data"
 unit whisper wyoming "$APP/whisper/venv/bin/wyoming-faster-whisper --uri tcp://0.0.0.0:10300 --model small-int8 --language es --data-dir /mnt/models/whisper --download-dir /mnt/models/whisper" "Environment=HF_HOME=/mnt/models/whisper/.cache"      # its default is not writable
 unit piper wyoming "$APP/piper/venv/bin/wyoming-piper --uri tcp://0.0.0.0:10301 --voice es_ES-davefx-medium --data-dir /mnt/models/piper --download-dir /mnt/models/piper"
 systemctl daemon-reload
-systemctl enable haproxy llama open-webui whisper piper
-systemctl restart haproxy llama open-webui whisper piper
+systemctl enable haproxy llama decider open-webui whisper piper
+systemctl restart haproxy llama decider open-webui whisper piper
 
 log "Waiting for the model server"
 for _ in $(seq 60); do

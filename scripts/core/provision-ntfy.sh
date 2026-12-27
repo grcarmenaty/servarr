@@ -31,16 +31,18 @@ if [[ ! -s /root/owner.password ]]; then
     openssl rand -hex 10 > /root/owner.password
     NEW_PASSWORD="$(cat /root/owner.password)"
 fi
-for user in kuma aiops; do
+for user in kuma aiops aiops-exec button; do
     [[ -s "/root/${user}.token" ]] || ntfy token generate > "/root/${user}.token"
 done
 hash_of() { # "ntfy user hash" asks for the password twice on stdin
     printf '%s\n%s\n' "$1" "$1" | ntfy user hash 2>&1 | grep -oE '\$2a\$.{56}$'
 }
 OWNER_HASH="$(hash_of "$(cat /root/owner.password)")"
-# These two only ever use their token, so nobody needs their password.
+# These only ever use their token, so nobody needs their password.
 KUMA_HASH="$(hash_of "$(openssl rand -hex 16)")"
 AIOPS_HASH="$(hash_of "$(openssl rand -hex 16)")"
+EXEC_HASH="$(hash_of "$(openssl rand -hex 16)")"
+BUTTON_HASH="$(hash_of "$(openssl rand -hex 16)")"
 
 echo "==> configuring"
 # ntfy creates and updates these users, rules and tokens at every start.
@@ -61,12 +63,21 @@ auth-users:
   - "owner:${OWNER_HASH}:admin"
   - "kuma:${KUMA_HASH}:user"
   - "aiops:${AIOPS_HASH}:user"
+  - "aiops-exec:${EXEC_HASH}:user"
+  - "button:${BUTTON_HASH}:user"
 auth-access:
   - "kuma:alerts:write-only"
   - "aiops:cluster:write-only"
+  # Buttons (docs/17): the phone can only drop an answer into the reply topic,
+  # and only the program that acts can read it.
+  - "aiops-exec:cluster:write-only"
+  - "aiops-exec:cluster-reply:read-only"
+  - "button:cluster-reply:write-only"
 auth-tokens:
   - "kuma:$(cat /root/kuma.token)"
   - "aiops:$(cat /root/aiops.token)"
+  - "aiops-exec:$(cat /root/aiops-exec.token)"
+  - "button:$(cat /root/button.token)"
 EOF
 chown root:ntfy /etc/ntfy/server.yml
 chmod 640 /etc/ntfy/server.yml

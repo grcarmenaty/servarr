@@ -69,7 +69,8 @@ check "aiops can only write, only to its topic" grep -q '"aiops:cluster:write-on
 check "its token is where script 18 looks" grep -q "\"aiops:$(cat /root/aiops.token)\"" $Y
 check "the configuration is valid YAML" python3 -c "
 import yaml; d=yaml.safe_load(open('$Y'))
-assert [u.split(':')[0] for u in d['auth-users']]==['owner','kuma','aiops'] and all('\$2a\$' in u for u in d['auth-users'])"
+assert [u.split(':')[0] for u in d['auth-users']]==['owner','kuma','aiops','aiops-exec','button'] and all('\$2a\$' in u for u in d['auth-users'])
+assert [a for a in d['auth-access'] if 'reply' in a]==['aiops-exec:cluster-reply:read-only','button:cluster-reply:write-only'], d['auth-access']"
 check "secrets are private" test "$(stat -c %a /root/aiops.token /root/kuma.token /root/owner.password $Y | tr '\n' ' ')" = "600 600 600 640 "
 cat /root/*.token /root/owner.password > /tmp/before
 check "a re-run works" prov ntfy

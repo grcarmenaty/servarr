@@ -6,15 +6,42 @@ apt-get update -q
 apt-get install -y -q python3 ca-certificates unattended-upgrades
 
 id -u aiops >/dev/null 2>&1 || useradd --system --home-dir /var/lib/aiops --shell /usr/sbin/nologin aiops
+# A second user for the part that may act (docs/17). The daily report, which handles
+# the chat model's text, runs as "aiops" and can read neither its files nor its keys.
+id -u aiops-exec >/dev/null 2>&1 || useradd --system --home-dir /var/lib/aiops-exec --shell /usr/sbin/nologin aiops-exec
+getent group aiops-read >/dev/null || groupadd --system aiops-read
+usermod -aG aiops-read aiops
+usermod -aG aiops-read aiops-exec
 install -d -o aiops -g aiops -m 750 /var/lib/aiops
-install -d -m 755 /etc/aiops
+install -d -o aiops-exec -g aiops-exec -m 700 /var/lib/aiops-exec
+if [[ -s /var/log/aiops-actions.jsonl && ! -e /var/lib/aiops-exec/actions.jsonl ]]; then     # its earlier place
+    mv /var/log/aiops-actions.jsonl /var/lib/aiops-exec/actions.jsonl
+fi
+touch /var/lib/aiops-exec/actions.jsonl
+chmod 600 /var/lib/aiops-exec/actions.jsonl
+# Also repairs files that someone edited as root.
+chown -R aiops:aiops /var/lib/aiops
+chown -R aiops-exec:aiops-exec /var/lib/aiops-exec
+install -d -m 755 /etc/aiops /usr/lib/aiops
+for f in aiops.py decide.py cases.json; do install -m 644 "/root/$f" "/usr/lib/aiops/$f"; done
+chmod 755 /usr/lib/aiops/aiops.py
 # /usr/bin, because "pct exec" does not search /usr/local/bin.
-install -m 755 /root/aiops.py /usr/bin/aiops
+ln -sfn /usr/lib/aiops/aiops.py /usr/bin/aiops
 install -m 644 /root/aiops.conf /etc/aiops/aiops.conf
 install -m 644 /root/pve-root-ca.pem /etc/aiops/pve-root-ca.pem
-rm -f /root/aiops.py /root/aiops.conf /root/pve-root-ca.pem
+rm -f /root/{aiops.py,decide.py,cases.json,aiops.conf,pve-root-ca.pem}
 
-unit() { # unit <name> <description> <command> <timeout> <schedule>
+hardening() { # hardening <paths it may write>
+    cat <<EOF
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=$1
+EOF
+}
+unit() { # unit <name> <description> <command> <timeout> <schedule> <user> <paths it may write>
     cat > "/etc/systemd/system/$1.service" <<EOF
 [Unit]
 Description=$2
@@ -23,14 +50,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=aiops
+User=$6
 ExecStart=/usr/bin/aiops $3
 TimeoutStartSec=$4
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ReadWritePaths=/var/lib/aiops
+$(hardening "$7")
 EOF
     cat > "/etc/systemd/system/$1.timer" <<EOF
 [Unit]
@@ -44,6 +67,26 @@ Persistent=true
 WantedBy=timers.target
 EOF
 }
-unit aiops-alerts "Cluster alerts (rules only, no AI)" alerts 300 "*:0/15"
-unit aiops-report "Daily cluster report with AI analysis" report 1800 "*-*-* 07:00"
+unit aiops-alerts "Cluster alerts (rules only, no AI)" alerts 300 "*:0/15" aiops /var/lib/aiops
+unit aiops-report "Daily cluster report with AI analysis" report 1800 "*-*-* 07:00" aiops /var/lib/aiops
+unit aiops-decide "Maintenance decisions within the stage you set" decide 840 "*:05/15" aiops-exec /var/lib/aiops-exec
+cat > /etc/systemd/system/aiops-listen.service <<EOF
+[Unit]
+Description=Answers from the phone buttons
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/aiops/ntfy-exec.token
+StartLimitIntervalSec=0
+
+[Service]
+User=aiops-exec
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/aiops listen
+Restart=always
+RestartSec=15
+$(hardening /var/lib/aiops-exec)
+
+[Install]
+WantedBy=multi-user.target
+EOF
 systemctl daemon-reload

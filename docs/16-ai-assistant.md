@@ -27,6 +27,7 @@ later, in any node and in any order. That is docs/18.
 | | status page: which card is up | `http://10.0.0.27:8404` |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` | runs a model, on the CPU and on each card | behind the router |
 | [Open WebUI](https://github.com/open-webui/open-webui) | accounts, chat page, per-user API keys | `chat.home.lan` |
+| decision model | answers fixed questions for the maintenance agent, on the CPU; takes 4 GB of the VM | `:8082`, a key only the agent has (docs/17) |
 | Whisper, Piper ([Wyoming](https://github.com/rhasspy/wyoming)) | speech to text, text to speech | `:10300`, `:10301`, no login |
 
 **What to expect without a card.** It proves the whole chain (login, API, voice,
@@ -38,7 +39,7 @@ It is more useful for a desktop VM (docs/15).
 
 ## About the models
 
-All default models are *abliterated*: the internal direction that makes a model
+All default chat models are *abliterated*: the internal direction that makes a model
 refuse has been removed. They answer without lecturing. Know the price:
 
 - They are **more confident when wrong**. For the Qwen4 build used here, an
@@ -55,6 +56,7 @@ refuse has been removed. They answer without lecturing. Know the price:
 
 | Name | Runs on | Why |
 |------|---------|-----|
+| `decider` | the CPU, always | [d3-mini](https://huggingface.co/ggml-org/vllm-d3-mini-GGUF), Apache-2.0. Cannot chat: picks one of the given answers, with a probability. The best of four in our own test. **Not abliterated**, on purpose |
 | `local-main` | a P40 | [OpenUncensored Qwen4-35B-A3B](https://huggingface.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF), Apache-2.0. The only fully unlocked Qwen4 build with independent tests |
 | `local-main` | the CPU, while no card is up | [Qwen3.5-4B Heretic](https://huggingface.co/darrellbest/Qwen3.5-4B-Heretic-GGUF), Apache-2.0. Avoid the huihui 4B build: an independent test found it badly damaged |
 | `local-stock` | a P40, if you choose it | the 35B model *before* abliteration |

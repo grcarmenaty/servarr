@@ -52,7 +52,7 @@ waits for its machine to return, unless you add memory (docs/06).
 | `scripts/cluster.env` | **all settings.** Private ones go in `cluster.local.env` |
 | `scripts/` | run on the nodes, numbered in order; `deploy-guest.sh` installs a stack in its VM |
 | `servarr/ cloud/ photos/ wazuh/ ai/` | what runs inside each VM |
-| `aiops/` | the maintenance agent |
+| `aiops/` | the maintenance agent: alerts, reports, decisions and their guardrails |
 | `prices/` | the weekly price check: current table, history, your limits (docs/20) |
 | `tests/` | runs the scripts against a simulated Proxmox |
 

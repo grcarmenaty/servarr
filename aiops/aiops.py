@@ -16,15 +16,26 @@ so every limit has to live outside it.
   aiops check             test the Proxmox token, model and ntfy settings
   aiops list              show open proposals
   aiops approve ID        (as root) re-check live state, confirm, run one action
+  aiops approve ACTION    the same for an action you name, e.g. start-guest:105
+
+Decisions it takes by itself, and everything that limits them: decide.py
+  aiops decide | listen   (services) decide, act or record; read phone buttons
+  aiops status            stage, stop, and what is still missing for the next one
+  aiops review            say for each recorded decision whether it was right
+  aiops exam              put the test cases to the decision model
+  aiops stop | resume     (as root) emergency stop on, and off again
+  aiops ready N           may stage N be switched on?
 """
 import argparse
 import configparser
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
 from http.client import HTTPException
 import json
 import os
+import pwd
 import re
 import ssl
 import sys
@@ -45,7 +56,9 @@ GET_ALLOWED = [re.compile(p) for p in (
     r"/version", r"/cluster/status", r"/cluster/resources", r"/cluster/tasks",
     r"/cluster/ceph/status", r"/cluster/ha/status/current",
     r"/cluster/backup-info/not-backed-up",
-    r"/nodes/[A-Za-z0-9-]+/(status|apt/update|disks/list)",
+    r"/nodes/[A-Za-z0-9-]+/(status|apt/update|disks/list|certificates/info)",
+    r"/nodes/[A-Za-z0-9-]+/tasks\?vmid=[1-9][0-9]{2,8}&limit=20",
+    r"/nodes/[A-Za-z0-9-]+/tasks/UPID:[A-Za-z0-9:@!._-]+/status",
     r"/nodes/[A-Za-z0-9-]+/tasks\?typefilter=vzdump&limit=1000&since=[0-9]+",
     r"/nodes/[A-Za-z0-9-]+/tasks/UPID:[A-Za-z0-9:@!._-]+/log\?limit=0",
 )]
@@ -53,6 +66,20 @@ GET_ALLOWED = [re.compile(p) for p in (
 
 class Fail(Exception):
     pass
+
+
+class Busy(Fail):
+    """Not now, but probably soon."""
+
+
+def become(user):
+    """Commands typed by root continue as the service's user: the files stay its own."""
+    if os.geteuid() == 0:
+        with contextlib.suppress(KeyError):
+            pw = pwd.getpwnam(user)
+            os.initgroups(user, pw.pw_gid)
+            os.setgid(pw.pw_gid)
+            os.setuid(pw.pw_uid)
 
 
 def clean(value, limit=200):
@@ -141,9 +168,10 @@ class PVE:
 
 # -- collect ------------------------------------------------------------------
 
-def collect(pve, conf, quick=False):
+def collect(pve, conf, quick=False, ages=True):
     """Return raw facts; a failed source is recorded, never silently skipped.
-    quick: only what can be critical, for the alerts."""
+    quick: only what can be critical, for the alerts. ages: read every backup
+    log of the last days, which decide.py does not need every 15 minutes."""
     # hidden: key prefixes of findings that cannot be seen right now
     data = {"errors": {}, "hidden": [], "now": time.time()}
 
@@ -161,9 +189,13 @@ def collect(pve, conf, quick=False):
     grab("ceph", "/cluster/ceph/status", {}, "ceph:")
     grab("resources", "/cluster/resources", [], "storage:")
     grab("ha", "/cluster/ha/status/current", [], "ha:")
-    data["tasks"], data["uncovered"] = [], []
+    data["tasks"], data["uncovered"], data["failed_backups"], data["logs"] = [], [], {}, {}
     if not quick:
         grab("tasks", "/cluster/tasks", [])
+        try:
+            failed_backups(pve, data)
+        except Fail as e:
+            data["errors"]["failed_backups"] = clean(e)
         grab("uncovered", "/cluster/backup-info/not-backed-up", [])
 
     online = []
@@ -175,14 +207,14 @@ def collect(pve, conf, quick=False):
                 data["hidden"] += [f"smart:{n['name']}:", f"storage:{n['name']}/"]
     data["nodes"] = {}
     for node in online:
-        parts = data["nodes"][node] = {"status": {}, "apt/update": [], "disks/list": []}
+        parts = data["nodes"][node] = {"status": {}, "apt/update": [], "disks/list": [], "certificates/info": []}
         for part in ("disks/list",) if quick else parts:
             grab(f"{node}:{part}", f"/nodes/{node}/{part}", parts[part],
                  *([f"smart:{node}:"] if part == "disks/list" else []))
             parts[part] = data.pop(f"{node}:{part}")
 
     data["backups"] = None
-    if conf.get("backup", "storage", fallback="") and not quick:
+    if conf.get("backup", "storage", fallback="") and not quick and ages:
         nodes = [n for n in data["status"] if n.get("type") == "node"]
         if online and len(online) == len(nodes):  # a missing node may hold the newest ones
             try:
@@ -219,6 +251,32 @@ def recent_backups(pve, conf, nodes, now):
     return done
 
 
+def failed_tasks(data):
+    """Tasks of the last day that ended in an error, newest first."""
+    return sorted((t for t in data["tasks"] if t.get("endtime") and data["now"] - t["endtime"] < 86400
+                   and str(t.get("status", "")) not in ("OK", "") and not str(t["status"]).startswith("WARNINGS")),
+                  key=lambda t: -t["endtime"])
+
+
+def failed_backups(pve, data):
+    """Fill data["failed_backups"]: guest -> the task in which its backup failed,
+    unless a later one worked, and keep the logs. One job backs up many guests,
+    so its log has to tell."""
+    failed, latest = {t.get("upid") for t in failed_tasks(data)}, {}
+    jobs = [t for t in data["tasks"] if t.get("type") == "vzdump" and t.get("endtime") and data["now"] - t["endtime"] < 86400]
+    if not any(t.get("upid") in failed for t in jobs):
+        return
+    for task in sorted(jobs, key=lambda t: -t["endtime"])[:12]:
+        upid = task.get("upid")
+        log = [str(x.get("t", "")) for x in pve.get(f"/nodes/{task.get('node')}/tasks/{upid}/log?limit=0") or []]
+        if upid in failed:
+            data["logs"][upid] = log
+        for line in log:
+            if m := re.match(r"(ERROR: Backup of VM (\d+) failed|INFO: Finished Backup of VM (\d+) )", line):
+                latest.setdefault(int(m.group(2) or m.group(3)), upid if m.group(2) else None)
+    data["failed_backups"] = {vmid: upid for vmid, upid in latest.items() if upid}
+
+
 # -- rules --------------------------------------------------------------------
 
 def evaluate(data, conf):
@@ -252,9 +310,17 @@ def evaluate(data, conf):
             sev = "crit" if chk.get("severity", ceph) == "HEALTH_ERR" else "warn"
             add(sev, f"ceph:{name}", f"Ceph {name}: {msg}")
 
+    ha_starts = set()  # guests that HA itself keeps running
     for h in data["ha"]:
-        if h.get("type") == "service" and h.get("state") in ("error", "fence", "recovery"):
-            add("crit", f"ha:{h.get('sid')}", f"HA service {h.get('sid')} is in state {h.get('state')}")
+        if h.get("type") != "service":
+            continue
+        sid, state = str(h.get("sid")), h.get("state")
+        if h.get("request_state") == "started" and sid.partition(":")[2].isdigit():
+            ha_starts.add(int(sid.partition(":")[2]))
+        if state in ("error", "fence", "recovery"):
+            add("crit", f"ha:{sid}", f"HA service {sid} is in state {state}" + (
+                f"; HA gave up. Fix the cause, then: ha-manager set {sid} --state disabled, and again with started"
+                if state == "error" else ""))
 
     guests, seen_store = {}, set()
     for r in data["resources"]:
@@ -282,7 +348,8 @@ def evaluate(data, conf):
         if g.get("status") == "stopped" and vmid not in ignore:
             down.add(vmid)
             add("warn", f"guest:{vmid}", f"guest {vmid} ({g.get('name')}) is stopped")
-            offer("start-guest", vmid)
+            if vmid not in ha_starts:  # Proxmox would only repeat what HA is told already
+                offer("start-guest", vmid)
     for s in data["services"]:
         if not s["ok"]:
             add("crit", f"service:{s['name']}", f"service {s['name']} (guest {s['vmid']}) does not answer: {s['why']}")
@@ -295,15 +362,24 @@ def evaluate(data, conf):
                 add("warn", f"backup:{vmid}", f"guest {vmid} ({g.get('name')}) has no finished backup "
                                               f"in the last {backup_h / 24:.0f} days")
                 offer("retry-backup", vmid)
+    for vmid in sorted(data["failed_backups"]):
+        offer("retry-backup", vmid)
     for u in data["uncovered"]:
         if int(u.get("vmid", 0)) not in ignore:
             add("warn", f"nojob:{u.get('vmid')}", f"guest {u.get('vmid')} ({u.get('name')}) is in no backup job")
 
-    for t in data["tasks"]:
-        status = str(t.get("status", ""))
-        if t.get("endtime") and now - t["endtime"] < 86400 and status not in ("OK", "") \
-                and not status.startswith("WARNINGS"):
-            add("warn", f"task:{t.get('upid')}", f"task {t.get('type')} {t.get('id') or ''} on {t.get('node')} failed: {status}")
+    for t in failed_tasks(data):
+        add("warn", f"task:{t.get('upid')}", f"task {t.get('type')} {t.get('id') or ''} on {t.get('node')} failed: {t['status']}")
+
+    for name, day in (conf.items("reminders") if conf.has_section("reminders") else []):
+        try:
+            left = (dt.date.fromisoformat(day.strip()) - dt.date.fromtimestamp(now)).days
+        except ValueError:
+            add("warn", f"expiry:{name}", f"reminder {name}: '{day}' is not a date like 2027-05-31")
+            continue
+        if left <= 21:
+            add("crit" if left <= 3 else "warn", f"expiry:{name}",
+                f"{name} expires on {day.strip()}" if left >= 0 else f"{name} expired on {day.strip()}")
 
     for node, parts in sorted(data["nodes"].items()):
         root = parts["status"].get("rootfs") or {}
@@ -313,6 +389,10 @@ def evaluate(data, conf):
             if d.get("health") not in (None, "", "PASSED", "OK", "UNKNOWN"):
                 add("warn" if "disabled" in str(d["health"]).lower() else "crit", f"smart:{node}:{d.get('devpath')}",
                     f"{node} disk {d.get('devpath')} ({d.get('model')}) SMART health: {d.get('health')}")
+        for c in parts["certificates/info"]:
+            days = (float(c.get("notafter") or 9e9) - now) / 86400
+            if days < 10:  # Proxmox renews its own two weeks before they end
+                add("warn", f"cert:{node}:{c.get('filename')}", f"certificate {c.get('filename')} of {node} ends in {days:.0f} days")
         if parts["apt/update"]:
             names = ", ".join(sorted(str(p.get("Package")) for p in parts["apt/update"])[:12])
             add("info", f"updates:{node}", f"{node} has {len(parts['apt/update'])} pending updates: {names}")
@@ -429,16 +509,19 @@ def fit(text, limit):
     return text if len(raw) <= limit else raw[:limit - 12].decode(errors="ignore").rstrip() + "\n... (cut)\n"
 
 
-def notify(conf, title, message, priority=3):
+def notify(conf, title, message, priority=3, actions=(), token_file=None):
     url = conf.get("ntfy", "url", fallback="")
     if not url:
         return
     message = fit(message, 3800)  # ntfy's limit is 4096 bytes, and 8192 for the whole request
     headers = {"Content-Type": "application/json"}
-    if conf.get("ntfy", "token_file", fallback=""):
-        with open(conf.get("ntfy", "token_file")) as fh:
+    token_file = token_file or conf.get("ntfy", "token_file", fallback="")
+    if token_file:
+        with open(token_file) as fh:
             headers["Authorization"] = "Bearer " + fh.read().strip()
     body = {"topic": conf.get("ntfy", "topic"), "title": title, "message": message, "priority": priority}
+    if actions:
+        body["actions"] = list(actions)
     try:
         http(url, method="POST", headers=headers, body=json.dumps(body, ensure_ascii=False).encode())
     except (OSError, ValueError) as e:
@@ -456,6 +539,7 @@ def reader(conf):
 
 def cmd_alerts(conf, _args):
     """Rules only: works with the GPU, the AI VM and the model all down."""
+    become("aiops")
     old = read_state(conf, "alerts.json", {})
     # Blind is not healthy: keep earlier alerts open instead of "resolving" them.
     try:
@@ -483,6 +567,7 @@ def cmd_alerts(conf, _args):
 
 
 def cmd_report(conf, _args):
+    become("aiops")
     found, actions = evaluate(collect(reader(conf), conf), conf)
     day = dt.date.today().isoformat()
     before = read_state(conf, "findings.json", {})
@@ -560,6 +645,20 @@ def cmd_check(conf, _args):
         sample = [{"id": "F1", "sev": "info", "text": "self-test, nothing is wrong"}]
         return ask_model(conf, sample, [], {})["summary"][:80]
 
+    import decide  # pylint: disable=import-outside-toplevel
+
+    def replies():
+        with open(conf.get("autonomy", "token_file")) as fh:
+            token = fh.read().strip()
+        topic = conf.get("autonomy", "reply_topic", fallback="cluster-reply")
+        http(f"{conf.get('ntfy', 'url')}/{topic}/json?poll=1&since=1m", headers={"Authorization": f"Bearer {token}"})
+        return "readable"
+
+    if os.access(conf.get("autonomy", "token_file", fallback="/none"), os.R_OK) and os.geteuid():
+        step("phone buttons", replies)  # run as aiops-exec; the rest is tested as aiops
+        step("decision model", lambda: "says '{}' ({:.0%}), model {}".format(
+            *decide.ask_decider(conf, "log_line", "systemd[1]: Started Daily apt download activities.")))
+        return 1 if bad else 0
     step("proxmox", cluster)
     step("model", model)
     step("ntfy", lambda: notify(conf, "aiops self-test", "If you can read this, alerts work.") or "sent")
@@ -568,80 +667,158 @@ def cmd_check(conf, _args):
 
 # -- approved actions ---------------------------------------------------------
 
-def cmd_approve(conf, args):
-    """Run as root by a person. The daily service cannot read the action token."""
-    token_file = conf.get("actions", "token_file", fallback="")
-    if not token_file or not os.path.exists(token_file):
-        raise Fail("actions are disabled (no action token installed) - docs/17, phase 2")
-    log_file = conf.get("actions", "log_file", fallback="/var/log/aiops-actions.jsonl")
-    # Locked until the end, so two approvals at once cannot both pass the limits.
-    with os.fdopen(os.open(log_file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+") as log:
+@contextlib.contextmanager
+def action_log(conf):
+    """The record of all actions, whoever asked for them. Locked until the end,
+    so two at once cannot both pass the limits."""
+    path = conf.get("actions", "log_file", fallback="/var/lib/aiops-exec/actions.jsonl")
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+") as log:
         try:
             fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
-            raise Fail("another approval is open; finish that one first") from e
-        approve(conf, args, token_file, log)
+            raise Busy("another action is being started right now") from e
+        yield log
 
 
-def approve(conf, args, token_file, log):
-    # proposals.json is written by the unprivileged service, so treat it as a
-    # hint only: the action must also be valid according to live rules.
-    item = next((p for p in read_state(conf, "proposals.json", []) if p.get("id") == args.id), None)
-    if not item:
-        raise Fail(f"no proposal {args.id}")
-    action = str(item.get("action"))
-    match = ACTION_RE.fullmatch(action)
-    if not match:
-        raise Fail("malformed proposal")
-    if not 0 <= time.time() - float(item.get("created", 0)) < 86400:
-        raise Fail("the proposal is older than 24 hours; wait for the next report")
-    kind, vmid = match.group(1), int(match.group(2))
+def token_path(conf):
+    path = conf.get("actions", "token_file", fallback="")
+    if not path or not os.path.exists(path):
+        raise Fail("actions are disabled (no action token installed) - docs/17")
+    return path
 
+
+def stopped(conf):
+    """Why nothing may act right now, or an empty string. Unreadable counts as stopped."""
+    for key, default in (("stop_file", "/etc/aiops/stop"), ("own_stop_file", "/var/lib/aiops-exec/stop")):
+        path = conf.get("autonomy", key, fallback=default)
+        try:
+            with open(path) as fh:
+                return clean(fh.read(), 200) or "no reason given"
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return f"cannot read {path}"
+    return ""
+
+
+def check_limits(conf, log, action):
     log.seek(0)
-    done = [json.loads(x) for x in log if x.strip()]
-    recent = [d for d in done if time.time() - d["time"] < 86400]
+    try:
+        recent = [d for d in map(json.loads, filter(str.strip, log)) if "action" in d and time.time() - d["time"] < 86400]
+    except (ValueError, LookupError, TypeError) as e:
+        raise Fail("the record of actions is damaged; nothing may run until a person looked at it") from e
     if len(recent) >= conf.getint("actions", "max_per_day", fallback=3):
         raise Fail("daily action limit reached")
     if any(d["action"] == action for d in recent):
         raise Fail("this exact action already ran in the last 24 hours; look for the real cause")
 
-    data = collect(reader(conf), conf)
-    _, valid = evaluate(data, conf)
+
+def backup_trouble(conf, data):
+    """Why this is a bad moment for another backup: (code, text), or nothing."""
+    name = conf.get("backup", "storage", fallback="")
+    stores = [r for r in data["resources"] if r.get("type") == "storage" and r.get("storage") == name]
+    if not stores or any(r.get("status") != "available" for r in stores):
+        return "storage", f"the backup storage {name} is not available"
+    if any(not r.get("maxdisk") or r.get("disk", 0) / r["maxdisk"] >= 0.85 for r in stores):
+        return "space", "the backup storage is almost full"
+    if any(t.get("type") == "vzdump" and not t.get("endtime") for t in data["tasks"]):
+        return "running", "a backup is running"
+    return None
+
+
+def api_call(conf, action, data, valid):
+    """Turn an action that is valid right now into its one API call."""
+    match = ACTION_RE.fullmatch(action)
+    if not match:
+        raise Fail("malformed action")
     if action not in valid:
         raise Fail("no longer valid: the live state changed, or the cluster is degraded")
+    kind, vmid = match.group(1), int(match.group(2))
     guest = next(r for r in data["resources"] if r.get("vmid") == vmid)
+    if guest.get("lock"):
+        raise Fail(f"guest {vmid} is busy ({clean(guest['lock'], 30)})")
     node, gtype = guest["node"], guest["type"]
     if kind == "retry-backup":
-        path = f"/nodes/{node}/vzdump"
-        params = {"vmid": vmid, "storage": conf.get("backup", "storage"), "mode": "snapshot"}
-    else:
-        path = f"/nodes/{node}/{gtype}/{vmid}/status/{'start' if kind == 'start-guest' else 'reboot'}"
-        params = {}
+        if trouble := backup_trouble(conf, data):
+            raise Fail(trouble[1])
+        return guest, f"/nodes/{node}/vzdump", {"vmid": vmid, "storage": conf.get("backup", "storage"), "mode": "snapshot"}
+    if kind == "start-guest":
+        return guest, f"/nodes/{node}/{gtype}/{vmid}/status/start", {}
+    # A clean shutdown. After the timeout a VM is left alone, but Proxmox kills a container.
+    return guest, f"/nodes/{node}/{gtype}/{vmid}/status/reboot", {"timeout": 180}
 
-    print(f"Action : {kind} on guest {vmid} ({clean(guest.get('name'), 60)}), node {node}")
+
+def fire(conf, log, action, guest, path, params, by):
+    """The only place in this program that changes something in the cluster."""
+    if why := stopped(conf):
+        raise Fail(f"the emergency stop is on: {why}")
+    with open(token_path(conf)) as fh:
+        pve = PVE(conf, fh.read())
+    entry = {"time": time.time(), "action": action, "node": guest["node"], "by": by}
+    # Log first: a crash after the call must not leave an unrecorded action.
+    log.write(json.dumps(entry) + "\n")
+    log.flush()
+    os.fsync(log.fileno())
+    task = pve.post(path, params)
+    log.write(json.dumps({"time": time.time(), "started": action, "task": clean(task)}) + "\n")
+    return task
+
+
+def cmd_approve(conf, args):
+    """Run as root by a person. The daily service cannot read the action token."""
+    token_path(conf)
+    if why := stopped(conf):
+        raise Fail(f"the emergency stop is on: {why}")
+    # proposals.json is written by the unprivileged service, so treat it as a
+    # hint only: the action must also be valid according to live rules.
+    action = args.id
+    if not ACTION_RE.fullmatch(action):
+        item = next((p for p in read_state(conf, "proposals.json", []) if p.get("id") == args.id), None)
+        if not item:
+            raise Fail(f"no proposal {args.id}")
+        action = str(item.get("action"))
+        if not 0 <= time.time() - float(item.get("created", 0)) < 86400:
+            raise Fail("the proposal is older than 24 hours; wait for the next report")
+    try:  # may be missing, and root may read it
+        with open(os.path.join(conf.get("autonomy", "state_dir", fallback="/var/lib/aiops-exec"), "state.json")) as fh:
+            if running := list(json.load(fh).get("open", {}).values()):
+                raise Fail(f"{running[0]['action']} is still being checked; one at a time")
+    except FileNotFoundError:
+        pass
+    except (ValueError, LookupError, TypeError, AttributeError) as e:
+        raise Fail("state.json is damaged, so it is unknown whether an action is running") from e
+    with action_log(conf) as log:
+        check_limits(conf, log, action)
+    data = collect(reader(conf), conf)
+    guest, path, params = api_call(conf, action, data, evaluate(data, conf)[1])
+    vmid = guest["vmid"]
+
+    print(f"Action : {action.split(':')[0]} on guest {vmid} ({clean(guest.get('name'), 60)}), node {guest['node']}")
     print(f"Call   : POST {path} {params or ''}")
     if input("Type the guest number to run it: ").strip() != str(vmid):
         raise Fail("not confirmed, nothing was run")
     if time.time() - data["now"] > 300:
         raise Fail("you took more than 5 minutes, the check is out of date; nothing was run")
-    entry = {"time": time.time(), "action": action, "node": node, "by": os.environ.get("SUDO_USER", "root")}
-    # Log first: a crash after the call must not leave an unrecorded action.
-    log.write(json.dumps(entry) + "\n")
-    log.flush()
-    with open(token_file) as fh:
-        upid = PVE(conf, fh.read()).post(path, params)
+    with action_log(conf) as log:  # not while waiting for the answer: that would stop everything else
+        check_limits(conf, log, action)
+        upid = fire(conf, log, action, guest, path, params, os.environ.get("SUDO_USER", "root"))
     print(f"Started: {upid}\nFollow it in the Proxmox task log.")
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="aiops", description="AI-led, human-approved cluster maintenance")
+    import decide  # pylint: disable=import-outside-toplevel  # it builds on this module
+    ap = argparse.ArgumentParser(prog="aiops", description="AI-led cluster maintenance within fixed limits")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn in (("alerts", cmd_alerts), ("report", cmd_report), ("list", cmd_list),
-                     ("check", cmd_check), ("approve", cmd_approve)):
+                     ("check", cmd_check), ("approve", cmd_approve), *decide.COMMANDS):
         p = sub.add_parser(name)
         p.set_defaults(fn=fn)
         if name == "approve":
             p.add_argument("id")
+        elif name == "ready":
+            p.add_argument("stage", type=int, choices=(1, 2))
+        elif name in ("stop", "resume"):
+            p.add_argument("what", nargs="*")
     args = ap.parse_args(argv)
     try:
         return args.fn(load_conf(), args) or 0
@@ -651,4 +828,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.modules["aiops"] = sys.modules["__main__"]  # decide.py must not load a second copy
     sys.exit(main())

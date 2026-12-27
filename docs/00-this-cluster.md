@@ -70,7 +70,8 @@ decides for all three. Disks can move between machines freely at this point. Wri
 | 1 1 | 0.8 TB | not enough: buy the SSDs first |
 
 **All media in the cluster instead** (`MEDIA_ON="ceph"`) adds 2.5 TB: that needs two 3 TB and four 1 TB
-disks per node, or three SSDs of 3.84 TB, and a backup target elsewhere.
+disks per node, or three SSDs of 3.84 TB, and a backup target elsewhere. With six disks and a P40, also
+set `OSD_MEMORY_TARGET` to `2147483648`, or the guests of a failed node no longer fit.
 
 Guest disks are created large but only take the space they use. Their sizes add up
 to less than the safe amount, so no single guest can fill the cluster. Before
@@ -85,8 +86,8 @@ A 64 GB node has roughly 48 GB for guests: Ceph takes 2.5 GB for each of its fou
 disks (4 GB for each of three SSDs), and Proxmox and the Ceph services a few more. When a node fails, the other
 two have to carry its guests as well. `validate-repo.sh` checks both cases for no, one,
 two and three P40 cards in any combination of nodes, and prints what is left. With cards
-it is 7.5 GB in the worst case (5.5 GB with SSDs), so **the cluster is nearly full**: something has to go
-before anything big is added.
+it is 3.5 GB in the worst case (1.5 GB with SSDs), so **the cluster is full**: something has to go before
+anything is added. The decision model of the maintenance agent takes 4 GB of it (docs/17).
 
 | Node | Guests by default |
 |------|-------------------|

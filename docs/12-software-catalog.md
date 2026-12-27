@@ -47,6 +47,7 @@ local Redis on the nodes. That is Debian's Redis 8 package, used under the AGPL.
 | nvidia-pstated *(optional)* | lower idle power of a P40 (docs/18) | GPL-3.0 | [github.com/sasha0552/nvidia-pstated](https://github.com/sasha0552/nvidia-pstated) | — |
 | llama.cpp | runs the language model | MIT | [github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | [server docs](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) |
 | Qwen4-35B-A3B, Qwen3.8-27B, Qwen3.5-4B (abliterated builds) | the models | Apache-2.0 | listed in `ai/models.tsv` | docs/16 |
+| d3-mini | decision model of the maintenance agent | Apache-2.0 | [ggml-org/vllm-d3-mini-GGUF](https://huggingface.co/ggml-org/vllm-d3-mini-GGUF) | docs/17 |
 | aiops | maintenance agent, part of this repo | see LICENSE | `aiops/` | docs/17 |
 | Open WebUI | authenticated chat UI + OpenAI-compatible API | ⚠ "Open WebUI License" — BSD-3 **plus a branding-protection clause** (≥ v0.6); not OSI-listed. Functionally open; the one licensing asterisk in the stack. Pure-MIT alternative: [LibreChat](https://github.com/danny-avila/LibreChat) | [github.com/open-webui/open-webui](https://github.com/open-webui/open-webui) | [docs.openwebui.com](https://docs.openwebui.com) |
 | Wyoming Whisper | local speech-to-text (Home Assistant voice) | MIT | [github.com/OHF-Voice/wyoming-faster-whisper](https://github.com/OHF-Voice/wyoming-faster-whisper) | [rhasspy](https://github.com/rhasspy) |

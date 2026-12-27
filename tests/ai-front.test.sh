@@ -26,6 +26,7 @@ check "the LXC knows the GPU workers' addresses" grep -q '^GPU3_IP=10.0.0.18$' /
 for f in /repo/ai/docker-compose.yml /tmp/pushed-provision.sh; do
     check "files and web search reach the model without the built-in tools (${f##*/})" grep -qE "DEFAULT_MODEL_PARAMS[:=] ?'\{\"function_calling\": \"legacy\"\}'" "$f"
 done
+check "every file the set-up reads comes along" bash -c 'for f in $(grep -oE "models/[a-z]+\.env" /tmp/pushed-provision.sh | sort -u); do tar -tf /tmp/pushed-ai.tar | grep -qx "$f" || { echo "missing: $f"; exit 1; }; done; [[ -n "$f" ]]'
 check "the key script comes along" bash -c 'tar -tf /tmp/pushed-ai.tar | grep -qx webui-key.py'
 check "the container exists" grep -q 'name: ai' /etc/pve/nodes/node3/lxc/108.conf
 refute "no unfinished marker is left" grep -q provisioning /etc/pve/nodes/node3/lxc/108.conf

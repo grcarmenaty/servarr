@@ -3,20 +3,43 @@
 # alerts, and asks the local AI for a daily report. Run on every node: it only
 # acts on the planned one. Re-run it there to update the program or its config.
 #
-#   bash 18-create-aiops-lxc.sh                     # phase 1: read-only
-#   bash 18-create-aiops-lxc.sh --enable-actions    # phase 2: lets YOU run an
-#                                                   # approved action through it
-#   bash 18-create-aiops-lxc.sh --disable-actions   # back to phase 1
+#   bash 18-create-aiops-lxc.sh                     # watches and records only
+#   bash 18-create-aiops-lxc.sh --enable-actions    # YOU can run an action
+#                                                   # with "aiops approve"
+#   bash 18-create-aiops-lxc.sh --stage 1           # rules may act by themselves
+#   bash 18-create-aiops-lxc.sh --stage 2           # and proven model decisions
+#   bash 18-create-aiops-lxc.sh --stage 0           # back to recording
+#   bash 18-create-aiops-lxc.sh --disable-actions   # stage 0, and nobody can act
 #
 # Needs the core LXCs (11). Without the AI server it still alerts and reports.
 
 source "$(dirname "$0")/lib.sh"
 require_root
 require_pve
-MODE="${1:-}"
-[[ $# -le 1 && "$MODE" =~ ^(|--enable-actions|--disable-actions)$ ]] || die "usage: $0 [--enable-actions|--disable-actions]"
+MODE="$*"
+[[ "$MODE" =~ ^(|--enable-actions|--disable-actions|--stage\ [012])$ ]] \
+    || die "usage: $0 [--enable-actions | --disable-actions | --stage 0|1|2]"
 
 ID="$AIOPS_LXC_ID"
+in_ct() { pct exec "$ID" -- "$@"; }
+if [[ -n "$MODE" ]]; then
+    where="$(guest_node "$ID")"
+    [[ -n "$where" ]] || die "LXC ${ID} does not exist yet: run this script without an option first"
+    [[ "$where" == "$(hostname)" ]] || die "nothing was changed: LXC ${ID} runs on ${where} now. Run this there: ssh ${where} bash ${SCRIPT_DIR}/18-create-aiops-lxc.sh ${MODE}"
+fi
+# Taking rights away comes first and needs nothing: no internet, no update, no questions.
+if [[ "$MODE" == --disable-actions ]]; then
+    if grep -q '"aiops-exec@pve"' <<<"$(pveum user list --output-format json)"; then
+        pveum user delete aiops-exec@pve || die "could not delete the account aiops-exec@pve. Stop the agent instead: pct stop ${ID}"
+    fi      # its token and its rights go with it
+    in_ct rm -f /etc/aiops/executor.token /etc/aiops/stage /etc/aiops/granted || warn "LXC ${ID} is not running, so its files stay. Its key no longer works"
+    log "Actions are off: the account that could act is deleted"; exit 0
+elif [[ "$MODE" == "--stage 0" ]]; then
+    in_ct rm -f /etc/aiops/stage || die "LXC ${ID} does not answer. Use --disable-actions, or: pct stop ${ID}"
+    if in_ct test -s /etc/aiops/executor.token; then in_ct chown root:root /etc/aiops/executor.token; in_ct chmod 600 /etc/aiops/executor.token; fi
+    log "Stage 0: it only records. 'aiops approve' still works for you"; exit 0
+fi
+
 # A container whose set-up failed can simply continue.
 if [[ "$(guest_node "$ID")" == "$(hostname)" ]]; then
     log "The container exists: updating its program and settings"
@@ -36,7 +59,6 @@ lxc_start_wait "$ID"
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 umask 077
-in_ct() { pct exec "$ID" -- "$@"; }
 put() { pct push "$ID" "$1" "$2" --perms "${3:-600}"; }
 
 # ── program and config ───────────────────────────────────────────────────
@@ -58,10 +80,19 @@ for i in "${!GPU_VMIDS[@]}"; do          # only the workers that exist by now
         services+=$'\n'"${GPU_NAMES[$i]} = ${GPU_VMIDS[$i]} http://${GPU_IPS[$i]}:8080/health"
     fi
 done
+reminders=""
+while IFS='=' read -r what day; do
+    what="$(xargs <<<"$what")"; day="$(xargs <<<"${day:-}")"
+    [[ -n "$what" ]] || continue
+    [[ "$day" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ && "$what" =~ ^[A-Za-z0-9\ ._-]+$ ]] \
+        || die "AIOPS_REMINDERS: '$what = $day' is not like 'Proton VPN key = 2027-11-30'"
+    reminders+="${what} = ${day}"$'\n'
+done < <(tr ';' '\n' <<<"${AIOPS_REMINDERS:-}")
 python3 - "$work/aiops.conf" "${REPO_DIR}/aiops/aiops.conf.example" \
     "@NODE_IPS@=${NODE_IPS[*]}" "@AI_IP@=${AI_IP}" "@NTFY_IP@=${CORE_LXC_IPS[5]}" "@BACKUP_STORAGE@=${b}" \
     "@SERVICES@=${services}" "@ALLOWED_GUESTS@=${AIOPS_ALLOWED_GUESTS}" \
-    "@AIOPS_IGNORE_GUESTS@=${AIOPS_IGNORE_GUESTS}" "@AIOPS_HEARTBEAT_URL@=${AIOPS_HEARTBEAT_URL}" <<'PY'
+    "@AIOPS_IGNORE_GUESTS@=${AIOPS_IGNORE_GUESTS}" "@AIOPS_HEARTBEAT_URL@=${AIOPS_HEARTBEAT_URL}" \
+    "@REMINDERS@=${reminders}" "@DOMAIN@=${DOMAIN}" <<'PY'
 import sys
 out, template, *pairs = sys.argv[1:]
 text = open(template).read()
@@ -70,7 +101,7 @@ for pair in pairs:
     text = text.replace(key, value)
 open(out, "w").write(text)
 PY
-put "${REPO_DIR}/aiops/aiops.py" /root/aiops.py 755
+for f in aiops.py decide.py cases.json; do put "${REPO_DIR}/aiops/$f" "/root/$f"; done
 put "$work/aiops.conf" /root/aiops.conf 644
 put /etc/pve/pve-root-ca.pem /root/pve-root-ca.pem 644
 put "${SCRIPT_DIR}/core/provision-aiops.sh" /root/provision.sh 755
@@ -93,7 +124,8 @@ if ! in_ct test -s /etc/aiops/collector.token \
     new_token aiops@pve collector "$work/collector"
     put "$work/collector" /etc/aiops/collector.token
 fi
-in_ct chown aiops:aiops /etc/aiops/collector.token
+share() { in_ct chown root:aiops-read "$1"; in_ct chmod 640 "$1"; }    # both users of the agent
+share /etc/aiops/collector.token
 # A token with privilege separation gets the overlap of both, so both need it.
 pveum acl modify / --users aiops@pve --roles PVEAuditor
 pveum acl modify / --tokens 'aiops@pve!collector' --roles PVEAuditor
@@ -103,45 +135,92 @@ ntfy_id="${CORE_LXC_IDS[5]}"; ntfy_node="$(guest_node "$ntfy_id")"
 if [[ -n "$ntfy_node" ]] && node_ssh "$ntfy_node" "pct exec $ntfy_id -- cat /root/aiops.token" > "$work/ntfy" 2>/dev/null && [[ -s "$work/ntfy" ]]; then
     put "$work/ntfy" /etc/aiops/ntfy.token; in_ct chown aiops:aiops /etc/aiops/ntfy.token
 else
-    warn "no ntfy token: run 11-create-core-lxcs.sh for ntfy, then this script again. Until then nothing reaches your phone"
+    warn "no ntfy token: run '11-create-core-lxcs.sh ntfy' on its node, then this script again. Until then nothing reaches your phone"
 fi
+for name in aiops-exec button; do       # messages with buttons, and the answers to them
+    file="/etc/aiops/ntfy-${name#aiops-}.token"
+    if [[ -n "$ntfy_node" ]] && node_ssh "$ntfy_node" "pct exec $ntfy_id -- cat /root/$name.token" > "$work/$name" 2>/dev/null && [[ -s "$work/$name" ]]; then
+        put "$work/$name" "$file"; in_ct chown aiops-exec:aiops-exec "$file"
+    else
+        warn "no ntfy token for '$name', so no buttons on the phone. Run '11-create-core-lxcs.sh ntfy' on ${ntfy_node:-its node}, then this script again"
+    fi
+done
 ai_env '^LLAMA_KEY_AIOPS=' | cut -d= -f2 > "$work/model"
 if [[ -s "$work/model" ]]; then
     put "$work/model" /etc/aiops/model.key; in_ct chown aiops:aiops /etc/aiops/model.key
+    ai_env '^DECIDER_KEY=' | cut -d= -f2 > "$work/decider"
+    if [[ -s "$work/decider" ]]; then put "$work/decider" /etc/aiops/decider.key; share /etc/aiops/decider.key
+    else warn "the AI server has no decision model yet: deploy it again (deploy-guest.sh ai), then run this script again"; fi
 else
     warn "no key from the AI server: reports go out without analysis. Deploy the AI server, then run this script again"
 fi
 
-# ── phase 2: a second account that only root in the container can use ────
-if [[ "$MODE" == --enable-actions ]]; then
-    warn "This lets a person start, restart or back up guests ${AIOPS_ALLOWED_GUESTS} with 'aiops approve'."
+# Before the questions below: whatever you answer, watching goes on.
+in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer aiops-decide.timer
+in_ct systemctl enable aiops-listen.service
+in_ct systemctl restart aiops-listen.service
+if grep -q '^tags:.*provisioning' <<<"$(pct config "$ID")"; then pct set "$ID" --delete tags; fi
+
+# ── acting: a second account with rights on the listed guests only ───────
+ask_actions() {
+    warn "This lets 'aiops approve' start, restart or back up guests ${AIOPS_ALLOWED_GUESTS}."
     warn "The key it stores in LXC ${ID} could also delete or restore the backups of those guests (docs/17)."
-    confirm "Enable approved actions?" || die "not enabled"
+    confirm "Enable approved actions?"
+}
+grant() {
     # Deleting the user also drops its token and all its rights, so a guest taken
     # off the list really loses them.
     pveum user delete aiops-exec@pve 2>/dev/null || true
-    pve_user aiops-exec@pve "Maintenance agent, approved actions only (docs/17)"
+    pve_user aiops-exec@pve "Maintenance agent, actions (docs/17)"
     role() { pveum role add "$1" --privs "$2" 2>/dev/null || pveum role modify "$1" --privs "$2"; }
     role AiopsGuest "VM.Audit VM.PowerMgmt VM.Backup"
     # Proxmox has no "may only create": these two together also allow deleting
     # and restoring the backups of the listed guests (docs/17).
     role AiopsBackup "Datastore.AllocateSpace"
     new_token aiops-exec@pve approve "$work/exec"
-    paths=(); for g in $AIOPS_ALLOWED_GUESTS; do paths+=("/vms/$g AiopsGuest"); done
+    local paths=() g p
+    for g in $AIOPS_ALLOWED_GUESTS; do paths+=("/vms/$g AiopsGuest"); done
     if [[ -n "$BACKUP_STORAGE" ]]; then paths+=("/storage/$BACKUP_STORAGE AiopsBackup"); fi
     for p in "${paths[@]}"; do
         pveum acl modify "${p% *}" --users aiops-exec@pve --roles "${p#* }"
         pveum acl modify "${p% *}" --tokens 'aiops-exec@pve!approve' --roles "${p#* }"
     done
-    put "$work/exec" /etc/aiops/executor.token      # stays root:root 600
-elif [[ "$MODE" == --disable-actions ]]; then
-    in_ct rm -f /etc/aiops/executor.token
-    pveum user delete aiops-exec@pve 2>/dev/null || true      # also deletes its token and ACLs
-    log "Approved actions are off"
+    put "$work/exec" /etc/aiops/executor.token
+    echo "$granted" > "$work/granted"; put "$work/granted" /etc/aiops/granted
+}
+granted="$AIOPS_ALLOWED_GUESTS | $BACKUP_STORAGE"
+STAGE="$(in_ct cat /etc/aiops/stage 2>/dev/null || true)"; [[ "$STAGE" =~ ^[12]$ ]] || STAGE=0
+case "$MODE" in
+    --enable-actions) ask_actions || die "not enabled"; grant ;;
+    "--stage "[12])
+        want="${MODE#* }"
+        if (( want > STAGE )); then
+            # Counts the days, the tries by hand and your verdicts. It has no override here.
+            in_ct aiops ready "$want" || die "stage ${want} stays off until the points above are done (docs/17)"
+            if [[ "$want" == 1 ]]; then warn "From now on it starts and restarts guests ${AIOPS_ALLOWED_GUESTS} without asking, at most once a day each."
+            else warn "From now on it also repeats failed backups and raises alarms when the decision model says so."; fi
+            confirm "Switch to stage ${want}?" || die "still at stage ${STAGE}"
+        fi
+        in_ct test -s /etc/aiops/executor.token || { ask_actions || die "still at stage ${STAGE}"; grant; }
+        STAGE="$want"; echo "$want" > "$work/stage"; put "$work/stage" /etc/aiops/stage 644 ;;
+esac
+# The rights in Proxmox have to follow the list in cluster.env, and a container that was
+# restored into a new cluster has a key that Proxmox does not know.
+if [[ "$MODE" != --enable-actions ]] && in_ct test -s /etc/aiops/executor.token; then
+    if [[ "$(in_ct cat /etc/aiops/granted 2>/dev/null || true)" != "$granted" ]] \
+        || ! grep -q '"approve"' <<<"$(pveum user token list aiops-exec@pve --output-format json 2>/dev/null || true)"; then
+        warn "The rights in Proxmox do not match AIOPS_ALLOWED_GUESTS and BACKUP_STORAGE, or the key is from an earlier installation"
+        if ask_actions; then grant; else warn "Rights not renewed: Proxmox may refuse what the agent tries"; fi
+    fi
+fi
+# Only at stage 1 and 2 can a program read the key by itself. Before, only root.
+if in_ct test -s /etc/aiops/executor.token; then
+    if (( STAGE > 0 )); then in_ct chown root:aiops-exec /etc/aiops/executor.token; in_ct chmod 640 /etc/aiops/executor.token
+    else in_ct chown root:root /etc/aiops/executor.token; in_ct chmod 600 /etc/aiops/executor.token; fi
 fi
 
-in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer
-if grep -q '^tags:.*provisioning' <<<"$(pct config "$ID")"; then pct set "$ID" --delete tags; fi
 log "Self-test (each line should say ok):"
 in_ct runuser -u aiops -- aiops check || warn "something above is not ready yet; the read-only alerts run anyway"
+in_ct runuser -u aiops-exec -- aiops check || warn "decisions and buttons are not ready yet; alerts and reports do not need them"
+log "Stage ${STAGE}. What it decided, and what is missing for the next stage:  pct exec $ID -- aiops status"
 log "First report now:  pct exec $ID -- systemctl start aiops-report"

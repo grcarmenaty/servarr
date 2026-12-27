@@ -100,7 +100,7 @@ else
     env_set COMPOSE_FILE docker-compose.yml
     model=local-main
     # The workers get these from here (deploy-guest.sh), so they are made once.
-    for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY; do env_secret "$key" 48; done
+    for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY DECIDER_KEY; do env_secret "$key" 48; done
 fi
 
 setup_data_disk /mnt/models
@@ -115,7 +115,13 @@ done > secrets/llama_keys
 chmod 600 secrets/llama_keys
 env_set LLAMA_CONFIG_SUM "$(sha256sum < secrets/llama_keys | cut -c1-16)"
 env_set ROUTER_CONFIG_SUM "$(sha256sum < haproxy.cfg | cut -c1-16)"
-if [[ "$GUEST_NAME" != gpu* ]]; then python3 webui-key.py /opt/ai/open-webui/webui.db "$(env_get LLAMA_KEY_WEBUI)"; fi
+if [[ "$GUEST_NAME" != gpu* ]]; then
+    python3 webui-key.py /opt/ai/open-webui/webui.db "$(env_get LLAMA_KEY_WEBUI)"
+    env_get DECIDER_KEY > secrets/decider_keys
+    chmod 600 secrets/decider_keys
+    env_set DECIDER_CONFIG_SUM "$(cat secrets/decider_keys models/decider.env | sha256sum | cut -c1-16)"
+    bash fetch-models.sh decider
+fi
 
 bash fetch-models.sh "$model"
 if [[ "$GUEST_NAME" == gpu* && "$model" != local-dense ]]; then

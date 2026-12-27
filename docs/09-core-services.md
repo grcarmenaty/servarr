@@ -171,20 +171,23 @@ route settings*).
 
 ntfy delivers the alerts of Uptime Kuma and of the maintenance agent (docs/17) to
 your phone. Nobody can read or send anything without a login. Provisioning
-creates three users:
+creates five users:
 
 | User | May | Credential, inside container 106 |
 |------|-----|------------|
 | `owner` (you) | everything | password in `/root/owner.password`; printed once at the first run |
 | `kuma` | send to topic `alerts` | token in `/root/kuma.token` |
 | `aiops` | send to topic `cluster` | token in `/root/aiops.token`; `18-create-aiops-lxc.sh` fetches it |
+| `aiops-exec` | send to `cluster`, read `cluster-reply` | the part of the agent that decides (docs/17) |
+| `button` | send to `cluster-reply` | travels inside the buttons on your phone (docs/17) |
 
 On the phone, install the [ntfy app](https://ntfy.sh), then:
 
 1. *Settings → Default server*: exactly `http://ntfy.home.lan`.
 2. *Settings → Users*: add that server with user `owner` and the password
    (`pct exec 106 -- cat /root/owner.password` on its node).
-3. Subscribe to the topics `alerts` and `cluster`.
+3. Subscribe to the topics `alerts` and `cluster`. Add `cluster-reply` too, and mute it: sending
+   `stop` there is the emergency stop of the maintenance agent (docs/17).
 
 The phone receives messages while it can reach your home: on the LAN or with
 WireGuard on.
@@ -200,7 +203,7 @@ delete the `upstream-base-url` line from `scripts/core/provision-ntfy.sh` and
 provision again; then nothing leaves the house.
 
 To replace a password or token, delete its file in the container and provision
-ntfy again. If it was `aiops.token`, run script 18 again too.
+ntfy again. If it was one of `aiops`, `aiops-exec` or `button`, run script 18 again too.
 
 ## Uptime Kuma (monitoring)
 

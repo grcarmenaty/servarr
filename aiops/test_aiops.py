@@ -48,6 +48,7 @@ for _n in ("node1", "node2", "node3"):
     OK[f"/nodes/{_n}/status"] = {"rootfs": {"used": 1, "total": 10}}
     OK[f"/nodes/{_n}/apt/update"] = []
     OK[f"/nodes/{_n}/tasks?typefilter=vzdump&limit=1000"] = [{"upid": UPID}] if _n == "node1" else []
+    OK[f"/nodes/{_n}/certificates/info"] = [{"filename": "pve-ssl.pem", "notafter": NOW + 90 * 86400}]
     OK[f"/nodes/{_n}/disks/list"] = [{"devpath": "/dev/sda", "model": "x", "health": "PASSED"}]
 
 
@@ -77,7 +78,8 @@ def serve(answer, cert=None):
     return srv
 
 
-class Case(unittest.TestCase):
+class Base(unittest.TestCase):
+    """Fake servers and settings, also for test_decide.py."""
     @classmethod
     def setUpClass(cls):
         cls.pki = tempfile.TemporaryDirectory()
@@ -133,7 +135,11 @@ class Case(unittest.TestCase):
             "ntfy": {"url": f"http://127.0.0.1:{self.ntfy.server_port}", "topic": "cluster", "token_file": f"{t}/k"},
             "backup": {"storage": "pbs"}, "rules": {"backup_max_age_hours": "192", "storage_warn_percent": "70"},
             "services": {"dns": f"101 http://127.0.0.1:{self.web.server_port}/"},
-            "actions": {"token_file": f"{t}/rw", "allowed_guests": "101", "log_file": f"{t}/actions.jsonl"}})
+            "actions": {"token_file": f"{t}/rw", "allowed_guests": "101", "log_file": f"{t}/actions.jsonl"},
+            "autonomy": {"state_dir": t, "stop_file": f"{t}/root-stop", "own_stop_file": f"{t}/stop",
+                         "stage_file": f"{t}/stage", "limit_retry_backup": "0.7", "limit_raise": "0.7",
+                         "reply_url": "http://ntfy.home.lan/cluster-reply", "reply_topic": "cluster-reply",
+                         "token_file": f"{t}/k", "button_token_file": f"{t}/k"}})
 
     def tearDown(self):
         for s in (self.pve, self.llm, self.ntfy, self.web):
@@ -153,6 +159,8 @@ class Case(unittest.TestCase):
     def stop_guest(self, vmid=101):
         next(r for r in self.api["/cluster/resources"] if r.get("vmid") == vmid)["status"] = "stopped"
 
+
+class Case(Base):
     # -- collecting --
     def test_healthy_cluster_has_no_findings_and_only_gets(self):
         self.assertEqual(self.look(), ([], []))
@@ -169,6 +177,14 @@ class Case(unittest.TestCase):
         self.conf["proxmox"]["ca_file"] = ""
         with self.assertRaises(aiops.Fail):
             self.look()
+
+    def test_things_that_expire(self):
+        def day(n):
+            return time.strftime("%Y-%m-%d", time.localtime(time.time() + n * 86400))
+        self.conf["reminders"] = {"vpn key": day(20), "far": day(60), "bank": day(2), "typo": "soon"}
+        self.api["/nodes/node2/certificates/info"][0]["notafter"] = NOW + 5 * 86400
+        self.assertEqual({f["key"]: f["sev"] for f in self.look()[0]},
+                         {"expiry:vpn key": "warn", "expiry:bank": "crit", "expiry:typo": "warn", "cert:node2:pve-ssl.pem": "warn"})
 
     def test_unreadable_source_becomes_a_finding(self):
         del self.api["/cluster/ha/status/current"]
@@ -415,6 +431,29 @@ class Case(unittest.TestCase):
             self.approve()
         self.assertEqual(len(self.posts()), 1)
 
+    def test_a_person_can_name_the_action(self):
+        self.stop_guest()
+        with mock.patch("builtins.input", return_value="101"):
+            self.run_cmd(aiops.cmd_approve, id="start-guest:101")
+            with self.assertRaisesRegex(aiops.Fail, "no longer valid"):
+                self.run_cmd(aiops.cmd_approve, id="start-guest:202")
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_nothing_runs_with_the_stop_on_a_busy_guest_or_a_damaged_record(self):
+        self.stop_guest()
+        self.propose()
+        for name, text, msg in (("root-stop", "x", "emergency stop"), ("actions.jsonl", "{broken", "damaged")):
+            with self.subTest(msg):
+                path = f"{self.tmp.name}/{name}"
+                aiops.write_file(path, text)
+                with self.assertRaisesRegex(aiops.Fail, msg):
+                    self.approve()
+                os.remove(path)
+        self.api["/cluster/resources"][0]["lock"] = "backup"
+        with self.assertRaisesRegex(aiops.Fail, "busy"):
+            self.approve()
+        self.assertEqual(self.posts(), [])
+
     def test_approve_refusals(self):
         self.stop_guest()
         self.stop_guest(202)
@@ -435,7 +474,7 @@ class Case(unittest.TestCase):
         self.propose()
 
         def second(_):
-            with mock.patch("builtins.input", return_value="101"), self.assertRaisesRegex(aiops.Fail, "another approval"):
+            with aiops.action_log(self.conf), self.assertRaisesRegex(aiops.Busy, "another action"):
                 self.run_cmd(aiops.cmd_approve, id="p1")
             clock.return_value += 301
             return "101"
