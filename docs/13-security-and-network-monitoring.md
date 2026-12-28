@@ -127,6 +127,12 @@ Kuma checks that services answer and sends alerts to your phone through ntfy
 (docs/09). The maintenance agent (docs/17) adds the cluster's own health: disks, Ceph,
 backups, updates.
 
+### 4. Wazuh and the security guard — is someone in?
+
+Wazuh (docs/14) collects what happens on every machine. The guard (docs/21) reads it every 5 minutes and sends
+an alarm to your phone for what matters: a new SSH key, a login from a strange address, one guest logging in to
+another machine, a log that was emptied. With a tap you can unplug a guest from the network.
+
 ## Worth adding later (docs/12)
 
 - **CrowdSec** (MIT) — like fail2ban with shared ban lists. Useful once you publish a

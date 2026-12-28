@@ -36,6 +36,7 @@ KINDS = {
     "retry-backup": (2, "model", "repeat a failed backup once"),
     "raise": (2, "model", "send a warning at once instead of in the daily report"),
     "group": (2, "model", "announce a problem as part of an earlier one"),
+    "security": (0, "alarm", "tell you about a security event"),  # guard.py; only ever a message
 }
 # The test cases (cases.json) use these exact words. After a change: aiops exam.
 QUESTIONS = {
@@ -55,9 +56,16 @@ QUESTIONS = {
     "same_cause": {
         "type": "noul", "instructions": "Do these two alerts most likely have the same cause, so that one message to the owner is enough?",
         "criteria": {"true": "One common cause explains both", "false": "They are independent, or a common cause is only a guess"}},
+    "security": {
+        "type": "choice", "instructions": "A security alert from a home server cluster with three nodes, about a dozen guests and one owner. How should it be treated?",
+        "criteria": {
+            "expected": "Normal life of this home: the owner's own work, updates, scheduled jobs, machines of the cluster talking to each other, scanners or typing errors that got nowhere. For example: the owner's computer or a node logs in with a key; a nightly update changes programs in /usr/bin; a wrong password followed by the right one; a refused attempt from the internet",
+            "look": "Unusual or a weakness, but no sign that someone got in: the owner should look within days. For example: many refused logins from one device at home; a service that crashes again and again; a full disk; a harmless file in a download folder that a scanner calls a trojan",
+            "now": "Signs that someone got in, gained rights, hides, spreads or steals, or that a protection was switched off: tell the owner immediately. For example: one guest logs in to another machine; a new user, key, scheduled job or service that no update explains; a program fetched from an unknown address and run; a log cut short or a protection stopped outside an update",}},
 }
 # question -> kind of decision, and the answer that lets something happen
-GO = {"failed_job": ("retry-backup", "retry"), "log_line": ("raise", "now"), "same_cause": ("group", "true")}
+GO = {"failed_job": ("retry-backup", "retry"), "log_line": ("raise", "now"), "same_cause": ("group", "true"),
+      "security": ("security", "now")}
 # Not in here: moving a guest. One that is switched off can be moved, too.
 START = {"vzstart", "qmstart", "hastart", "vzreboot", "qmreboot", "qmresume", "vzresume"}
 STOP = {"vzstop", "qmstop", "vzshutdown", "qmshutdown", "hastop", "vzsuspend", "qmsuspend", "qmpause", "vzrollback", "qmrollback"}
@@ -135,6 +143,19 @@ class Store:
     def __exit__(self, *_):
         self.save()
         self.lock.close()
+
+    @contextlib.contextmanager
+    def pause(self):
+        """Let others in while a question to the model takes its time: a tap on the phone
+        must not wait for it. Afterwards self.state is what they left behind."""
+        self.save()
+        fcntl.flock(self.lock, fcntl.LOCK_UN)
+        try:
+            yield
+        finally:
+            fcntl.flock(self.lock, fcntl.LOCK_EX)
+            with open(own(self.conf, "state.json")) as fh:
+                self.state = json.load(fh)
 
     def save(self):
         aiops.write_file(own(self.conf, "state.json"), json.dumps(self.state))
@@ -322,7 +343,8 @@ def model_decisions(conf, data, found, store):
         budget -= 1
         d = {"kind": kind, "target": target, "since": since, "action": None}
         try:
-            option, p, model = ask_decider(conf, name, state)
+            with store.pause():
+                option, p, model = ask_decider(conf, name, state)
         except Refused as e:  # this text, not the server: it must not hold up the others
             return {**d, "want": "ask", "why": f"the model could not read this ({e})"}
         store.state["answered"] = time.time()
@@ -446,7 +468,7 @@ SOON = {"busy", "running", "lock"}  # look again in 15 minutes
 def button(conf, store, label, ident, verb):
     """A button that works once, for one decision, for a limited time."""
     token = secrets.token_hex(16)
-    hours = 2 if verb == "do" else 24 * 365 if verb == "stop" else 72
+    hours = {"do": 2, "isolate": 24, "stop": 24 * 365, "reconnect": 24 * 365}.get(verb, 72)
     store.state["buttons"][hashlib.sha256(token.encode()).hexdigest()] = {
         "id": ident, "verb": verb, "until": time.time() + hours * 3600}
     with open(conf.get("autonomy", "button_token_file")) as fh:
@@ -455,40 +477,53 @@ def button(conf, store, label, ident, verb):
             "headers": {"Authorization": f"Bearer {bearer}"}, "body": token, "clear": True}
 
 
-def tell(conf, store, title, text, *, priority=3, buttons=(), ident=""):
-    """Send with buttons. A phone that cannot be reached must not stop the rest."""
+def tell(conf, store, title, text, *, priority=3, buttons=(), ident="", limit=True, sound=None):
+    """Send with buttons. A phone that cannot be reached must not stop the rest: then the
+    message waits in the outbox, and the answer is False. limit: counts for the day's
+    maximum. sound: ring like this priority, without making the message less important."""
     today = dt.date.today().isoformat()
     sent = store.state["sent"].get(today, 0)
     # A flood of alarms is as bad as none. A failed action (5) is always sent.
-    if priority < 5 and sent >= setting(conf, "max_messages", 12) * (1 if priority < 4 else 3):
+    if limit and priority < 5 and sent >= setting(conf, "max_messages", 12) * (1 if priority < 4 else 3):
         print(f"not sent, enough messages today: {title}. It is in 'aiops review'")
-        return
+        return False
     try:
         made = [button(conf, store, label, ident, verb) for label, verb in buttons]
     except OSError:
         made = []  # no button token (yet): the message matters more
-    store.save()  # first: a tap can come back before this line is over
+    # Into the outbox first: a crash while sending means twice, not never. And the buttons
+    # must be known before the message leaves: a tap can come back at once.
+    box = store.state["outbox"] + [{"t": time.time(), "title": title, "text": text, "priority": priority, "buttons": list(buttons),
+                                    "ident": ident, "limit": limit, "sound": sound}]
+    mine = box[-1]
+    while len(box) > 60:  # the least important goes first, the oldest of those
+        box.remove(min(box, key=lambda m: (m["priority"], m["t"])))
+    store.state["outbox"] = box
+    store.save()
     try:
-        aiops.notify(conf, title, aiops.no_links(text), priority, made, conf.get("autonomy", "token_file", fallback=None))
-        store.state["sent"] = {today: sent + 1}
+        aiops.notify(conf, title, aiops.no_links(text), sound or priority, made, conf.get("autonomy", "token_file", fallback=None))
     except (Fail, OSError) as e:
         print(f"message not sent, will try again: {clean(e)}")
-        store.state["outbox"] = (store.state["outbox"] + [{
-            "t": time.time(), "title": title, "text": text, "priority": priority, "buttons": list(buttons), "ident": ident}])[-20:]
+        return False
+    store.state["outbox"] = [m for m in store.state["outbox"] if m is not mine]
+    store.state["sent"] = {today: sent + bool(limit)}
+    return True
 
 
 def send_again(conf, store):
     """What could not be sent in an earlier run."""
     waiting, store.state["outbox"] = store.state["outbox"], []
-    for m in waiting:
+    for i, m in enumerate(waiting):
         age = time.time() - m["t"]
         if age < 3 * DAY:
             # An offer to act is out of date by now; a judgement or a stop is not.
             buttons = [b for b in m["buttons"] if b[1] != "do" or age < 3600]
             tell(conf, store, m["title"], m["text"].split("\n(late:")[0] + f"\n(late: from {dt.datetime.fromtimestamp(m['t']):%d %b %H:%M})",
-                 priority=m["priority"], buttons=buttons, ident=m["ident"])
-            if store.state["outbox"]:
+                 priority=m["priority"], buttons=buttons, ident=m["ident"], limit=m.get("limit", True), sound=m.get("sound"))
+            if store.state["outbox"]:  # still not reachable: the rest need not try
                 store.state["outbox"][-1]["t"] = m["t"]
+                store.state["outbox"] += waiting[i + 1:]
+                return
 
 
 ASK = (("Do it", "do"), ("No", "wrong"), ("Stop everything", "stop"))
@@ -701,6 +736,7 @@ def decide_all(conf):
 
 def reply(conf, body, when):
     """One message from the reply topic."""
+    import guard  # pylint: disable=import-outside-toplevel  # it builds on this module
     if body.strip().lower() == "stop":
         return halt(conf, "sent from the phone")
     if not re.fullmatch(r"[0-9a-f]{32}", body):
@@ -713,19 +749,24 @@ def reply(conf, body, when):
     with Store(conf) as store:
         b = store.state["buttons"].get(key)
         # "Do it" counts from now: it may have waited in ntfy while this container was down.
-        if not b or b["until"] < (time.time() if b["verb"] == "do" else when):
+        if not b or b["until"] < (time.time() if b["verb"] in ("do", "isolate") else when):
             print("reply ignored: this button was used already, or is too old")
             tell(conf, store, "Nothing was done", "That button was used already, or is too old.", priority=2)
             return None
         ident, verb = b["id"], b["verb"]
         d = decisions(store.journal()).get(ident)
-        # One answer per decision: it retires all its buttons, except the stop.
-        store.state["buttons"] = {k: x for k, x in store.state["buttons"].items() if x["id"] != ident or (x["verb"] == "stop" and k != key)}
+        # One answer per decision: it retires its other answers, but not the stop, and
+        # after "Right" you may still want to unplug the guest.
+        keep = {"stop"} | ({"isolate"} if verb == "right" else set())
+        store.state["buttons"] = {k: x for k, x in store.state["buttons"].items() if x["id"] != ident or (x["verb"] in keep and k != key)}
         store.save()
         if verb == "stop":
             return None if done else halt(conf, "button on the phone")
         if not d:
             return None
+        if verb in ("isolate", "reconnect"):
+            store.write(id=ident, note=f"{verb} tapped")
+            return guard.tapped(conf, store, ident, d, verb)
         store.write(id=ident, label="wrong" if verb == "wrong" else "right", by="phone")
         print(f"{ident}: {verb}")
         if verb == "wrong" and d.get("ran") and d["kind"] in KINDS:
@@ -900,7 +941,7 @@ def cmd_review(conf, _args):
     """Judge what the phone did not: every decision that had, or would have had, an effect."""
     become("aiops-exec")
     with Store(conf) as store:
-        todo = [d for d in decisions(store.journal()).values() if d["want"] == "act" and "label" not in d]
+        todo = [d for d in decisions(store.journal()).values() if d["want"] == "act" and "label" not in d and d["kind"] != "security"]
     print(f"{len(todo)} decisions to judge. r = right, w = wrong, Enter = skip, q = quit\n")
     for d in todo:
         print(f"{dt.datetime.fromtimestamp(d['t']):%d %b %H:%M}  {KINDS[d['kind']][2]}\n  {clean(d.get('text'), 300)}\n"
@@ -926,16 +967,20 @@ def exam_id(conf):
             cases = fh.read()
     except OSError:
         return None
-    limits = [sure(conf, k) for k in ("retry-backup", "raise", "group")]
+    limits = [sure(conf, k) for k in ("retry-backup", "raise", "group", "security")]
     return hashlib.sha256(cases + json.dumps([QUESTIONS, limits]).encode()).hexdigest()[:12]
 
 
 def cmd_exam(conf, _args):
     """Test cases with known answers. Pass: no wrong go-ahead above the limit for
-    retry and group, and at least 8 of 10 urgent cases found."""
+    retry and group, and at least 8 of 10 urgent cases found. The security questions
+    are judged apart: 7 of 10 found, and at most every fifth harmless one taken for an
+    intruder. A false alarm there costs a look at the phone."""
     become("aiops-exec")
     with open(cases_path()) as fh:
         cases = json.load(fh)
+    if not conf.get("security", "url", fallback=""):
+        cases = [c for c in cases if c["question"] != "security"]
     score = {k: {"go": 0, "bad": 0, "found": 0, "of": 0} for k in GO}
     models = set()
     for i, c in enumerate(cases, 1):
@@ -952,13 +997,20 @@ def cmd_exam(conf, _args):
         if i % 15 == 0:
             print(f"{i}/{len(cases)}", flush=True)
     for name, s in score.items():
+        if not s["of"]:
+            continue
         print(f"{GO[name][0]:13} {s['go']} go-aheads, {s['bad']} wrong; {s['found']} of {s['of']} cases found")
     urgent = score["log_line"]
     good = len(models) == 1 and not score["failed_job"]["bad"] and not score["same_cause"]["bad"] \
         and urgent["bad"] <= 2 and urgent["found"] >= 0.8 * urgent["of"] and score["failed_job"]["go"] > 0
+    guard_ = score["security"]
+    other = sum(c["question"] == "security" and c["answer"] != "now" for c in cases)
+    guards = len(models) == 1 and guard_["of"] > 0 and guard_["found"] >= 0.7 * guard_["of"] and guard_["bad"] <= 0.2 * other
     text = f"{'passed' if good else 'FAILED'} on {dt.date.today()} with {', '.join(sorted(models))}"
+    if guard_["of"]:
+        text += f"; security questions {'passed' if guards else 'FAILED'}"
     with Store(conf) as store:
-        store.state["exam"] = {"passed": good, "model": min(models), "questions": exam_id(conf), "text": text}
+        store.state["exam"] = {"passed": good, "security": guards, "model": min(models), "questions": exam_id(conf), "text": text}
     print(text)
     if not good:
         print("Nothing the decision model says happens by itself until it passes. Rules, alerts and reports go on without it. See 'The exam' in docs/17.")

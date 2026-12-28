@@ -23,13 +23,13 @@ chmod 600 /var/lib/aiops-exec/actions.jsonl
 chown -R aiops:aiops /var/lib/aiops
 chown -R aiops-exec:aiops-exec /var/lib/aiops-exec
 install -d -m 755 /etc/aiops /usr/lib/aiops
-for f in aiops.py decide.py cases.json; do install -m 644 "/root/$f" "/usr/lib/aiops/$f"; done
+for f in aiops.py decide.py guard.py cases.json; do install -m 644 "/root/$f" "/usr/lib/aiops/$f"; done
 chmod 755 /usr/lib/aiops/aiops.py
 # /usr/bin, because "pct exec" does not search /usr/local/bin.
 ln -sfn /usr/lib/aiops/aiops.py /usr/bin/aiops
 install -m 644 /root/aiops.conf /etc/aiops/aiops.conf
 install -m 644 /root/pve-root-ca.pem /etc/aiops/pve-root-ca.pem
-rm -f /root/{aiops.py,decide.py,cases.json,aiops.conf,pve-root-ca.pem}
+rm -f /root/{aiops.py,decide.py,guard.py,cases.json,aiops.conf,pve-root-ca.pem}
 
 hardening() { # hardening <paths it may write>
     cat <<EOF
@@ -70,6 +70,7 @@ EOF
 unit aiops-alerts "Cluster alerts (rules only, no AI)" alerts 300 "*:0/15" aiops /var/lib/aiops
 unit aiops-report "Daily cluster report with AI analysis" report 1800 "*-*-* 07:00" aiops /var/lib/aiops
 unit aiops-decide "Maintenance decisions within the stage you set" decide 840 "*:05/15" aiops-exec /var/lib/aiops-exec
+unit aiops-guard "Security alerts (docs/21)" guard 280 "*:03/5" aiops-exec /var/lib/aiops-exec
 cat > /etc/systemd/system/aiops-listen.service <<EOF
 [Unit]
 Description=Answers from the phone buttons

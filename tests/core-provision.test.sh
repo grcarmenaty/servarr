@@ -88,7 +88,7 @@ vm() { # a VM directory as deploy-guest.sh leaves it, without real disks and apt
     cp -r /repo/$1 /tmp/$1 && cd /tmp/$1 || return 1
     { cat /repo/scripts/guest-lib.sh; echo 'guest_init() { source ./site.env; LOGIN_USER=cloud; }
 install_docker() { echo install_docker >> "$CALLS"; }; setup_data_disk() { echo "data_disk $1" >> "$CALLS"; }'; } > guest-lib.sh
-    printf 'TIMEZONE=Europe/Madrid\nDOMAIN=home.lan\nWAZUH_VERSION=%s\n' 4.14.6 > site.env
+    printf 'TIMEZONE=Europe/Madrid\nDOMAIN=home.lan\nAIOPS_IP=10.0.0.15\nWAZUH_VERSION=%s\n' 4.14.6 > site.env
 }
 rm /tmp/stubs/curl; cat > /tmp/stubs/curl <<'EOF'
 #!/bin/bash
@@ -134,13 +134,20 @@ refute "the unused accounts are gone" grep -rE '^(kibanaro|logstash|readall|snap
 check "the admin's hash belongs to the password in .env" grep -qF "hash-of-$(sed -n 's/^WAZUH_ADMIN_PASSWORD=//p' .env)\"" $W/config/wazuh_indexer/internal_users.yml
 check "internal ports stay inside" test "$(grep -c '"127.0.0.1:' $W/docker-compose.yml)" -eq 2
 check "passwords are private" test "$(stat -c %a .env wazuh-docker | tr '\n' ' ')" = "600 700 "
-pw="$(cat .env)"
+pw="$(cat .env)"; fk="$(cat feed.key)"
 check "and starts the stack" called 'docker compose up -d'
+check "with the alert feed: valid, read-only, without rights, at Wazuh's own version" python3 -c "
+import yaml; d=yaml.safe_load(open('$W/docker-compose.override.yml'))['services']; f=d['alert-feed']
+assert f['image']=='wazuh/wazuh-manager:4.14.6' and f['read_only'] and f['cap_drop']==['ALL'] and f['user']=='999:999' and f['environment']['ALLOW']=='10.0.0.15', f
+assert f['volumes'][0]=='wazuh_logs:/logs:ro' and all(v.endswith(':ro') for v in f['volumes']+d['wazuh.manager']['volumes']), f"
+check "the files it mounts exist" bash -c "cd $W; grep -oE '\.\./\.\./[a-z_.-]+' docker-compose.override.yml | sort -u | xargs ls"
+check "its key is long, and private" bash -c '[[ "$(stat -c %a feed.key)" == 400 && "$(wc -c < feed.key)" == 49 ]]'
 check "the data disk is mounted before Docker is installed" test "$(grep -m1 -E 'data_disk|install_docker' "$CALLS")" = "data_disk /var/lib/docker"
 mkdir -p wazuh-docker/single-node/config/wazuh_indexer_ssl_certs; touch wazuh-docker/single-node/config/wazuh_indexer_ssl_certs/root-ca-manager.key
 : > "$CALLS"; sed -i s/4.14.6/4.14.12/ site.env
 check "a re-run works" bash bootstrap.sh
 check "a version change is pointed out, not half applied" said 'Upgrade it by hand'
 check "and the passwords are kept" test "$(cat .env)" = "$pw"
+check "the feed keeps its key, and the version that runs" test "$(cat feed.key)" = "$fk" -a "$(grep -c manager:4.14.6 $W/docker-compose.override.yml)" -eq 1
 refute "the certificates are kept" called generate-indexer-certs
 finish

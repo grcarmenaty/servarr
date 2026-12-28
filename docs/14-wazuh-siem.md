@@ -14,6 +14,9 @@ What it adds to fail2ban (docs/13):
 - **CIS benchmark checks**: an audit of each host's configuration, with hints
 - Alerts mapped to MITRE ATT&CK, searchable in one dashboard
 
+You do not have to watch the dashboard: the security guard (docs/21) reads the alerts and tells
+your phone what matters.
+
 It is the heaviest infrastructure service here and the house works without it. If
 you need its 8 GB of memory for something else, shut this VM down first.
 
@@ -63,34 +66,19 @@ The agent must have **the same version as the manager**. By default the manager
 refuses agents that are newer than itself, so the script installs exactly the
 version you give it and stops `apt upgrade` from changing it.
 
-On each node, address and version come from `cluster.env`:
+*Any node*. It covers the nodes, all containers and all VMs that exist, and can be repeated at any time:
 
 ```bash
-bash /root/servarr/scripts/25-install-wazuh-agent.sh
+bash /root/servarr/scripts/28-enroll-wazuh.sh              # all
+bash /root/servarr/scripts/28-enroll-wazuh.sh cloud1 105   # only these, by name or ID
 ```
 
-In the guests, from a node. They have no `cluster.env`, so pass both values:
+It runs `25-install-wazuh-agent.sh` on each machine. For another Debian machine, copy that file there and run
+`bash 25-install-wazuh-agent.sh 10.0.0.26 <version>` with the version from `cluster.env`.
 
-```bash
-cd /root/servarr/scripts
-source cluster.env; [ -f cluster.local.env ] && source cluster.local.env
-agent() {  # agent <user@ip>
-  ssh -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$1" \
-    "cat > /tmp/agent.sh && sudo bash /tmp/agent.sh $WAZUH_IP $WAZUH_VERSION" < 25-install-wazuh-agent.sh
-}
-agent media@10.0.0.20      # servarr: this VM's user is "media"
-agent cloud@10.0.0.22      # cloud-data
-agent cloud@10.0.0.23      # cloud1
-agent cloud@10.0.0.24      # cloud2
-agent cloud@10.0.0.25      # photos
-```
-
-In an LXC, on the node where it runs:
-
-```bash
-pct push 101 25-install-wazuh-agent.sh /root/agent.sh
-pct exec 101 -- bash /root/agent.sh "$WAZUH_IP" "$WAZUH_VERSION"
-```
+The manager gives all agents the settings in `wazuh/agent.conf`: keys, sudo rights, cron jobs and
+services are watched all the time instead of every 12 hours. `wazuh/homelab_rules.xml` adds a rule for a
+message that Wazuh does not know from newer kernels.
 
 Agents appear in the dashboard within a minute. The Home Assistant VM cannot run
 one.
@@ -124,5 +112,5 @@ major version with its own migration guide.
    ```
 
 2. Set `WAZUH_VERSION` in `cluster.env` and copy the repo to the nodes.
-3. Run the agent script again everywhere, as above. It upgrades to the new version
-   and keeps the agent's registration.
+3. Run `deploy-guest.sh wazuh`, so the alert feed uses the new version (docs/21).
+4. Run `28-enroll-wazuh.sh` again. It upgrades the agents and keeps their registration.

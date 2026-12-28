@@ -19,7 +19,7 @@ S
 cat > /tmp/stubs/ssh <<'S'
 #!/usr/bin/env bash
 echo "$FAKE_NODE ssh $*" >> "$CALLS"
-case "$*" in *.token*) [[ -z "${NO_NTFY:-}" ]] && echo tk_x ;; *LLAMA_KEY*|*DECIDER_KEY*) [[ -z "${NO_AI:-}" ]] && echo key ;; esac
+case "$*" in *.token*) [[ -z "${NO_NTFY:-}" ]] && echo tk_x ;; *LLAMA_KEY*|*DECIDER_KEY*) [[ -z "${NO_AI:-}" ]] && echo key ;; *feed.key*) [[ -z "${NO_FEED:-}" ]] && echo feedkey ;; esac
 S
 # keep what is pushed, answer "test -s" from it
 sed -i 's|^case "$verb" in$|&\n    push) if [[ "$me" == pct ]]; then mkdir -p "/tmp/ct/$(dirname "$4")"; cp "$3" "/tmp/ct/$4"; fi ;;\n    exec) shift 3; [[ "$1 $2" == "test -s" ]] \&\& { test -s "/tmp/ct/$3"; exit; }; [[ "$1 $2" == "rm -f" ]] \&\& { for f in "${@:3}"; do rm -f "/tmp/ct/$f"; done; }; [[ "$1" == cat ]] \&\& { cat "/tmp/ct/$2"; exit; }; [[ "$1 $2" == "aiops ready" ]] \&\& exit "${NOT_READY:-0}"; exit 0 ;;|' /tmp/stubs/qm
@@ -46,6 +46,22 @@ check "the report's user cannot read the button keys" called 'exec 109 -- chown 
 check "all programs are copied" test -s $C/root/decide.py -a -s $C/root/cases.json
 check "decisions run, and the buttons are heard" called 'systemctl (enable --now|restart) .*(aiops-decide.timer|aiops-listen)'
 refute "it starts at stage 0" test -e $C/etc/aiops/stage
+conf() { python3 -c "
+import configparser; c=configparser.ConfigParser(interpolation=None); c.read('$C/root/aiops.conf'); $1"; }
+check "without Wazuh there is no feed" conf "assert c['security']['url'] == ''"
+check "the guard knows every machine by name and address" conf "
+m = c['machines']; assert m['node1'].startswith('0 10.0.0.11,10.10.10.11 ') and m['servarr'].startswith('200 10.0.0.20 ') and m['adguard2'].startswith('105 10.0.0.9 ') and len(m) == 22, (len(m), dict(m))"
+touch /etc/pve/nodes/node3/qemu-server/206.conf
+check "with a Wazuh server" bash 18-create-aiops-lxc.sh
+check "it reads the feed" conf "assert c['security']['url'] == 'http://10.0.0.26:8083/alerts' and c['security']['vpn_ip'] == '10.0.0.7' and '202' in c['security']['isolate_guests']"
+check "with its key, for one user only" called 'chown aiops-exec:aiops-exec /etc/aiops/feed.key'
+check "without a key it goes on and says what to do" env NO_FEED=1 bash 18-create-aiops-lxc.sh
+check "namely" said "deploy-guest.sh wazuh"
+check "nobody may unplug DNS, ntfy, the VPN or this agent" conf "assert not set(c['security']['isolate_guests'].split()) & {'101','103','105','106','109'}"
+touch /etc/pve/nodes/node3/lxc/108.conf
+check "an AI server that is a container" bash 18-create-aiops-lxc.sh
+check "is known by its own number" conf "assert c['machines']['ai'].startswith('108 ') and '108' in c['security']['isolate_guests'].split() and '207' not in c['security']['isolate_guests']"
+rm /etc/pve/nodes/node3/lxc/108.conf /etc/pve/nodes/node3/qemu-server/206.conf
 refute "no action account in phase 1" called 'aiops-exec@pve'
 refute "no action token in phase 1" test -e $C/etc/aiops/executor.token
 
@@ -64,7 +80,10 @@ refute "nothing granted" called 'aiops-exec@pve'
 check "phase 2" bash -c 'echo y | bash 18-create-aiops-lxc.sh --enable-actions'
 check "rights only on listed guests" called 'acl modify /vms/101 --tokens aiops-exec@pve!approve --roles AiopsGuest'
 refute "never on everything" called 'acl modify (/|/vms) --(users|tokens) aiops-exec'
-refute "never on cloud-data" called 'acl modify /vms/202'
+refute "never the right to start, stop or restore cloud-data" called 'acl modify /vms/202 .*(AiopsGuest|AiopsBackup)'
+check "only to unplug it" called 'acl modify /vms/202 --tokens aiops-exec@pve!approve --roles AiopsNetwork'
+check "with the right on the bridge that Proxmox wants for it" called 'acl modify /sdn/zones/localnetwork/vmbr0 --tokens aiops-exec@pve!approve --roles AiopsBridge'
+check "a role that can do nothing else" called 'role add AiopsNetwork --privs VM.Audit VM.Config.Network$'
 check "action token stored" test -s $C/etc/aiops/executor.token
 refute "no rights on storage that it does not need" called 'role add AiopsBackup.*Audit'
 sed -i 's/^AIOPS_ALLOWED_GUESTS=.*/AIOPS_ALLOWED_GUESTS="104"/' cluster.env; : > "$CALLS"

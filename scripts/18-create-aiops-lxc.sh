@@ -80,6 +80,26 @@ for i in "${!GPU_VMIDS[@]}"; do          # only the workers that exist by now
         services+=$'\n'"${GPU_NAMES[$i]} = ${GPU_VMIDS[$i]} http://${GPU_IPS[$i]}:8080/health"
     fi
 done
+# Who is who, for the security guard (docs/21).
+machines=""
+who() { machines+="$1 = $2 $3 $4"$'\n'; }
+for i in "${!NODE_NAMES[@]}"; do who "${NODE_NAMES[$i]}" 0 "${NODE_IPS[$i]}${CEPH_IPS[$i]:+,${CEPH_IPS[$i]}}" "Proxmox node, runs the guests and Ceph"; done
+declare -A does=([adguard]="DNS server for the house" [adguard2]="second DNS server" [caddy]="reverse proxy for all web pages"
+    [wireguard]="VPN, the only thing reachable from the internet" [kuma]="monitoring" [ntfy]="push messages" [forgejo]="git server")
+for i in "${!CORE_LXC_NAMES[@]}"; do who "${CORE_LXC_NAMES[$i]}" "${CORE_LXC_IDS[$i]}" "${CORE_LXC_IPS[$i]}" "${does[${CORE_LXC_NAMES[$i]}]:-core service}"; done
+for i in "${!CLOUD_APP_VMIDS[@]}"; do who "${CLOUD_APP_NAMES[$i]}" "${CLOUD_APP_VMIDS[$i]}" "${CLOUD_APP_IPS[$i]}" "Nextcloud server"; done
+who aiops "$ID" "$AIOPS_IP" "this maintenance agent"
+who "$SERVARR_NAME" "$SERVARR_VMID" "$SERVARR_IP" "media apps and torrent client in Docker"
+who "$CLOUDDATA_NAME" "$CLOUDDATA_VMID" "$CLOUDDATA_IP" "databases and office apps in Docker"
+who "$PHOTOS_NAME" "$PHOTOS_VMID" "$PHOTOS_IP" "photo library"
+who "$WAZUH_NAME" "$WAZUH_VMID" "$WAZUH_IP" "security monitoring"
+ai_id="$AI_VMID"; if [[ -n "$(guest_conf "$AI_LXC_ID")" ]]; then ai_id="$AI_LXC_ID"; fi     # VM or container
+who "$AI_NAME" "$ai_id" "$AI_IP" "AI models and chat page"
+for i in "${!GPU_VMIDS[@]}"; do who "${GPU_NAMES[$i]}" "${GPU_VMIDS[$i]}" "${GPU_IPS[$i]}" "AI model on a graphics card"; done
+who nas -1 "$NAS_IP" "NAS with media and backups"
+# The AI server is one entry in the list, whichever kind it is.
+unplug=" ${AIOPS_ISOLATE_GUESTS:-} "; unplug="$(xargs <<<"${unplug/ $AI_VMID / $ai_id }")"
+feed=""; if [[ -n "$(guest_conf "$WAZUH_VMID")" ]]; then feed="http://${WAZUH_IP}:8083/alerts"; fi
 reminders=""
 while IFS='=' read -r what day; do
     what="$(xargs <<<"$what")"; day="$(xargs <<<"${day:-}")"
@@ -92,7 +112,9 @@ python3 - "$work/aiops.conf" "${REPO_DIR}/aiops/aiops.conf.example" \
     "@NODE_IPS@=${NODE_IPS[*]}" "@AI_IP@=${AI_IP}" "@NTFY_IP@=${CORE_LXC_IPS[5]}" "@BACKUP_STORAGE@=${b}" \
     "@SERVICES@=${services}" "@ALLOWED_GUESTS@=${AIOPS_ALLOWED_GUESTS}" \
     "@AIOPS_IGNORE_GUESTS@=${AIOPS_IGNORE_GUESTS}" "@AIOPS_HEARTBEAT_URL@=${AIOPS_HEARTBEAT_URL}" \
-    "@REMINDERS@=${reminders}" "@DOMAIN@=${DOMAIN}" <<'PY'
+    "@REMINDERS@=${reminders}" "@DOMAIN@=${DOMAIN}" \
+    "@FEED_URL@=${feed}" "@LAN_CIDR@=${LAN_CIDR}" "@VPN_IP@=${CORE_LXC_IPS[2]}" "@ADMIN_IPS@=${AIOPS_ADMIN_IPS:-}" \
+    "@ISOLATE_GUESTS@=${unplug}" "@MACHINES@=${machines}" <<'PY'
 import sys
 out, template, *pairs = sys.argv[1:]
 text = open(template).read()
@@ -101,7 +123,7 @@ for pair in pairs:
     text = text.replace(key, value)
 open(out, "w").write(text)
 PY
-for f in aiops.py decide.py cases.json; do put "${REPO_DIR}/aiops/$f" "/root/$f"; done
+for f in aiops.py decide.py guard.py cases.json; do put "${REPO_DIR}/aiops/$f" "/root/$f"; done
 put "$work/aiops.conf" /root/aiops.conf 644
 put /etc/pve/pve-root-ca.pem /root/pve-root-ca.pem 644
 put "${SCRIPT_DIR}/core/provision-aiops.sh" /root/provision.sh 755
@@ -142,7 +164,7 @@ for name in aiops-exec button; do       # messages with buttons, and the answers
     if [[ -n "$ntfy_node" ]] && node_ssh "$ntfy_node" "pct exec $ntfy_id -- cat /root/$name.token" > "$work/$name" 2>/dev/null && [[ -s "$work/$name" ]]; then
         put "$work/$name" "$file"; in_ct chown aiops-exec:aiops-exec "$file"
     else
-        warn "no ntfy token for '$name', so no buttons on the phone. Run '11-create-core-lxcs.sh ntfy' on ${ntfy_node:-its node}, then this script again"
+        warn "no ntfy token for '$name', so no buttons and NO SECURITY ALARMS on the phone. Run '11-create-core-lxcs.sh ntfy' on ${ntfy_node:-its node}, then this script again"
     fi
 done
 ai_env '^LLAMA_KEY_AIOPS=' | cut -d= -f2 > "$work/model"
@@ -155,15 +177,25 @@ else
     warn "no key from the AI server: reports go out without analysis. Deploy the AI server, then run this script again"
 fi
 
+if [[ -n "$feed" ]]; then
+    if ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
+        -o UserKnownHostsFile=/root/.ssh/known_hosts_guests "$CLOUD_USER@$WAZUH_IP" "sudo cat wazuh/feed.key" > "$work/feed" && [[ -s "$work/feed" ]]; then
+        put "$work/feed" /etc/aiops/feed.key; in_ct chown aiops-exec:aiops-exec /etc/aiops/feed.key
+    else
+        warn "no key for the security alerts: run 'deploy-guest.sh wazuh', then this script again (docs/21)"
+    fi
+fi
+
 # Before the questions below: whatever you answer, watching goes on.
-in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer aiops-decide.timer
+in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer aiops-decide.timer aiops-guard.timer
 in_ct systemctl enable aiops-listen.service
 in_ct systemctl restart aiops-listen.service
 if grep -q '^tags:.*provisioning' <<<"$(pct config "$ID")"; then pct set "$ID" --delete tags; fi
 
 # ── acting: a second account with rights on the listed guests only ───────
 ask_actions() {
-    warn "This lets 'aiops approve' start, restart or back up guests ${AIOPS_ALLOWED_GUESTS}."
+    warn "This lets 'aiops approve' start, restart or back up guests ${AIOPS_ALLOWED_GUESTS},"
+    warn "and 'aiops isolate' unplug the network of guests ${unplug:-(none)} (docs/21)."
     warn "The key it stores in LXC ${ID} could also delete or restore the backups of those guests (docs/17)."
     confirm "Enable approved actions?"
 }
@@ -174,12 +206,17 @@ grant() {
     pve_user aiops-exec@pve "Maintenance agent, actions (docs/17)"
     role() { pveum role add "$1" --privs "$2" 2>/dev/null || pveum role modify "$1" --privs "$2"; }
     role AiopsGuest "VM.Audit VM.PowerMgmt VM.Backup"
+    role AiopsNetwork "VM.Audit VM.Config.Network"
+    role AiopsBridge "SDN.Use"
     # Proxmox has no "may only create": these two together also allow deleting
     # and restoring the backups of the listed guests (docs/17).
     role AiopsBackup "Datastore.AllocateSpace"
     new_token aiops-exec@pve approve "$work/exec"
     local paths=() g p
     for g in $AIOPS_ALLOWED_GUESTS; do paths+=("/vms/$g AiopsGuest"); done
+    for g in $unplug; do paths+=("/vms/$g AiopsNetwork"); done
+    # Proxmox asks for this too when a network device changes, on the bridge it is plugged into.
+    if [[ -n "$unplug" ]]; then paths+=("/sdn/zones/localnetwork/vmbr0 AiopsBridge"); fi
     if [[ -n "$BACKUP_STORAGE" ]]; then paths+=("/storage/$BACKUP_STORAGE AiopsBackup"); fi
     for p in "${paths[@]}"; do
         pveum acl modify "${p% *}" --users aiops-exec@pve --roles "${p#* }"
@@ -188,7 +225,7 @@ grant() {
     put "$work/exec" /etc/aiops/executor.token
     echo "$granted" > "$work/granted"; put "$work/granted" /etc/aiops/granted
 }
-granted="$AIOPS_ALLOWED_GUESTS | $BACKUP_STORAGE"
+granted="$AIOPS_ALLOWED_GUESTS | $BACKUP_STORAGE | ${unplug:+vmbr0 }${unplug}"
 STAGE="$(in_ct cat /etc/aiops/stage 2>/dev/null || true)"; [[ "$STAGE" =~ ^[12]$ ]] || STAGE=0
 case "$MODE" in
     --enable-actions) ask_actions || die "not enabled"; grant ;;
@@ -209,7 +246,7 @@ esac
 if [[ "$MODE" != --enable-actions ]] && in_ct test -s /etc/aiops/executor.token; then
     if [[ "$(in_ct cat /etc/aiops/granted 2>/dev/null || true)" != "$granted" ]] \
         || ! grep -q '"approve"' <<<"$(pveum user token list aiops-exec@pve --output-format json 2>/dev/null || true)"; then
-        warn "The rights in Proxmox do not match AIOPS_ALLOWED_GUESTS and BACKUP_STORAGE, or the key is from an earlier installation"
+        warn "The rights in Proxmox do not match the lists of guests or BACKUP_STORAGE in cluster.env, or the key is from an earlier installation"
         if ask_actions; then grant; else warn "Rights not renewed: Proxmox may refuse what the agent tries"; fi
     fi
 fi

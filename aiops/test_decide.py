@@ -709,10 +709,12 @@ class Decide(base.Base):
             a = {"noul": float(want == "true")} if "true" in crit else {"probabilities": {o: float(o == want) for o in crit}}
             return 200, {"model": MODEL, "answers": {"q": a}}
         self.decider.answer = perfect
-        self.assertIn("passed", self.run_cmd(decide.cmd_exam))
+        self.assertNotIn("security", self.run_cmd(decide.cmd_exam))  # no Wazuh, no such questions
+        self.conf["security"] = {"url": "http://x"}
+        self.assertIn("security questions passed", self.run_cmd(decide.cmd_exam))
         self.decider.answer = lambda *a: (200, {"model": MODEL, "answers": {"q": {"noul": 1.0, "probabilities": {
             o: float(o in ("retry", "now")) for o in json.loads(a[2])["questions"]["q"]["criteria"]}}}})
-        self.assertIn("FAILED", self.run_cmd(decide.cmd_exam))
+        self.assertRegex(self.run_cmd(decide.cmd_exam), "FAILED on .*security questions FAILED")
 
     def test_cases_fit_the_questions(self):
         with open(decide.cases_path()) as fh:

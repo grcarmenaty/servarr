@@ -62,6 +62,24 @@ allowed_guests = @ALLOWED_GUESTS@
 max_per_day = 3
 log_file = /var/lib/aiops-exec/actions.jsonl
 
+[security]
+# The alert feed on the Wazuh VM. Empty = no Wazuh, no guard.
+url = @FEED_URL@
+key_file = /etc/aiops/feed.key
+lan = @LAN_CIDR@
+vpn_ip = @VPN_IP@
+admin_ips = @ADMIN_IPS@
+isolate_guests = @ISOLATE_GUESTS@
+# Alerts from this Wazuh level on are put to the decision model (0-15). 3 is low on
+# purpose: "guest A logged in to node B" has level 3, like any other login.
+min_level = 3
+# A silent agent for this long is an alarm. Longer than a reboot with updates.
+silent_minutes = 20
+
+[machines]
+# name in Wazuh = <guest id, 0 for a node> <address> <what it is>
+@MACHINES@
+
 [autonomy]
 # What may happen without you (docs/17). The stage itself is in /etc/aiops/stage:
 #   18-create-aiops-lxc.sh --stage 0|1|2
@@ -73,6 +91,7 @@ min_right = 20
 limit_retry_backup = 0.7
 limit_raise = 0.7
 limit_group = 0.8
+limit_security = 0.7
 # Messages with buttons per day; alarms may use three times as many.
 max_messages = 12
 # The phone sends its answers here. It must be able to reach this address.

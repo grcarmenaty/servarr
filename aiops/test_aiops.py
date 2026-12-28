@@ -64,7 +64,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         with contextlib.suppress(OSError):  # the client may have given up
             self.wfile.write(json.dumps(out).encode())
-    do_GET = do_POST = _go
+    do_GET = do_POST = do_PUT = _go
 
 
 def serve(answer, cert=None):

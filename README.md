@@ -49,6 +49,7 @@ waits for its machine to return, unless you add memory (docs/06).
 | `docs/15` | desktops on demand |
 | `docs/16`–`18` | the AI server; AI-led maintenance; adding Tesla P40 cards |
 | `docs/19`–`20` | the NAS for media and backups; what to buy, and when |
+| `docs/21` | the security guard: alarms from Wazuh on your phone, judged by the local model |
 | `scripts/cluster.env` | **all settings.** Private ones go in `cluster.local.env` |
 | `scripts/` | run on the nodes, numbered in order; `deploy-guest.sh` installs a stack in its VM |
 | `servarr/ cloud/ photos/ wazuh/ ai/` | what runs inside each VM |

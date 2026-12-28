@@ -25,6 +25,8 @@ Decisions it takes by itself, and everything that limits them: decide.py
   aiops exam              put the test cases to the decision model
   aiops stop | resume     (as root) emergency stop on, and off again
   aiops ready N           may stage N be switched on?
+
+Security alerts from Wazuh: guard.py
 """
 import argparse
 import configparser
@@ -161,6 +163,19 @@ class PVE:
         if not any(p.fullmatch(path) for p in GET_ALLOWED):
             raise Fail(f"path not on the read allowlist: {path}")
         return self._call("GET", path)
+
+    def config(self, path):
+        """A guest's settings. Only guard.py asks, with the action key, to unplug it."""
+        if not re.fullmatch(r"/nodes/[A-Za-z0-9-]+/(qemu|lxc)/[1-9][0-9]{2,8}/config", path):
+            raise Fail("not a guest's settings")
+        return self._call("GET", path) or {}
+
+    def put(self, path, params):
+        """Changes network devices of a guest, nothing else."""
+        if not re.fullmatch(r"/nodes/[A-Za-z0-9-]+/(qemu|lxc)/[1-9][0-9]{2,8}/config", path) \
+                or not all(re.fullmatch(r"net\d+|digest", k) for k in params):
+            raise Fail("not a network setting of a guest")
+        return self._call("PUT", path, urllib.parse.urlencode(params).encode())
 
     def post(self, path, params):
         return self._call("POST", path, urllib.parse.urlencode(params).encode())
@@ -654,11 +669,17 @@ def cmd_check(conf, _args):
         http(f"{conf.get('ntfy', 'url')}/{topic}/json?poll=1&since=1m", headers={"Authorization": f"Bearer {token}"})
         return "readable"
 
+    import guard  # pylint: disable=import-outside-toplevel
     if os.access(conf.get("autonomy", "token_file", fallback="/none"), os.R_OK) and os.geteuid():
         step("phone buttons", replies)  # run as aiops-exec; the rest is tested as aiops
         step("decision model", lambda: "says '{}' ({:.0%}), model {}".format(
             *decide.ask_decider(conf, "log_line", "systemd[1]: Started Daily apt download activities.")))
+        if conf.get("security", "url", fallback=""):
+            step("security alerts", lambda: guard.check(conf))
         return 1 if bad else 0
+    if conf.get("security", "url", fallback="") and not os.path.exists(conf.get("autonomy", "token_file", fallback="/none")):
+        bad += 1
+        print("FAIL  security alarms: no ntfy key for them, so nothing reaches your phone (docs/21)")
     step("proxmox", cluster)
     step("model", model)
     step("ntfy", lambda: notify(conf, "aiops self-test", "If you can read this, alerts work.") or "sent")
@@ -806,11 +827,12 @@ def cmd_approve(conf, args):
 
 
 def main(argv=None):
-    import decide  # pylint: disable=import-outside-toplevel  # it builds on this module
+    import decide  # pylint: disable=import-outside-toplevel  # they build on this module
+    import guard  # pylint: disable=import-outside-toplevel
     ap = argparse.ArgumentParser(prog="aiops", description="AI-led cluster maintenance within fixed limits")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn in (("alerts", cmd_alerts), ("report", cmd_report), ("list", cmd_list),
-                     ("check", cmd_check), ("approve", cmd_approve), *decide.COMMANDS):
+                     ("check", cmd_check), ("approve", cmd_approve), *decide.COMMANDS, *guard.COMMANDS):
         p = sub.add_parser(name)
         p.set_defaults(fn=fn)
         if name == "approve":
@@ -819,6 +841,10 @@ def main(argv=None):
             p.add_argument("stage", type=int, choices=(1, 2))
         elif name in ("stop", "resume"):
             p.add_argument("what", nargs="*")
+        elif name in ("isolate", "reconnect"):
+            p.add_argument("guest")
+        elif name == "quiet":
+            p.add_argument("minutes")
     args = ap.parse_args(argv)
     try:
         return args.fn(load_conf(), args) or 0

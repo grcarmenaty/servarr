@@ -1,0 +1,15 @@
+<!-- Our own rules, on top of Wazuh's (docs/21). IDs from 100000 on are free for this. -->
+<group name="syslog,linuxkernel,promisc,">
+  <!-- Since Linux 6.x the message has another wording, which rule 5104 does not know. -->
+  <rule id="100100" level="8">
+    <if_sid>5100</if_sid>
+    <regex>^\S+: entered promiscuous mode</regex>
+    <description>Interface entered in promiscuous(sniffing) mode.</description>
+  </rule>
+  <!-- Proxmox does this for every guest that starts. -->
+  <rule id="100101" level="2">
+    <if_sid>100100</if_sid>
+    <regex>^tap\S+: |^veth\S+: |^fwpr\S+: |^fwln\S+: </regex>
+    <description>A guest's network interface joined its bridge.</description>
+  </rule>
+</group>

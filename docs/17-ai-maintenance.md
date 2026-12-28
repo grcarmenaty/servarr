@@ -136,7 +136,8 @@ known answers, about 10 minutes on the CPU.
 pct exec 109 -- aiops exam
 ```
 
-It allows no wrong go-ahead for a backup, and at most two false alarms. **If it fails**, nothing
+It allows no wrong go-ahead for a backup, and at most two false alarms. With Wazuh it also asks the security
+questions (docs/21), which are judged separately. **If it fails**, nothing
 the model says happens by itself, but it goes on recording and asking. Rules, alerts, reports and
 stage 1 do not need it. A higher limit in `aiops/aiops.conf.example` (`limit_...`) makes the model more
 careful; run script 18 and take the exam again. Or leave it at that: stage 1 is a good place to stay.
@@ -242,10 +243,11 @@ login. At home the messages travel unencrypted, like everything on `home.lan`.
 | User in LXC 109 | Runs | Can read |
 |---|---|---|
 | `aiops` | alerts, report | the read-only Proxmox key |
-| `aiops-exec` | decisions, buttons | the read-only key; the action key **only at stage 1 and 2** |
+| `aiops-exec` | decisions, buttons, security guard (docs/21) | the read-only key; the action key **only at stage 1 and 2** |
 | `root` | what you type | everything |
 
-The program makes only the three calls above, but the action key itself can do more in
+The program makes only the three calls above, and can unplug the guests in `AIOPS_ISOLATE_GUESTS` from the
+network when you ask for it (docs/21). But the action key itself can do more in
 Proxmox, for the listed guests only: stop them, and also **delete their backups or restore one
 over the guest**. Proxmox has no smaller right for making backups. So protect LXC 109 like a node.
 
