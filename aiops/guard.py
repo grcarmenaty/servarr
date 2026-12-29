@@ -242,48 +242,95 @@ def first(s, e):
 def ask_all(conf, known, store):
     """Put what waits to the model, for at most 200 seconds. The rest waits for the next run."""
     begun = time.time()
+    # What was handed to the second level, and is answered or has waited long enough.
+    for key, e in list(store.state["security"]["pending"].items()):
+        if "ident" in e and (second := decide.second_opinion(conf, store, e["ident"], "security", "", e["first"])):
+            store.state["advice"].pop(e["ident"], None)
+            finish(conf, known, store, key, second)
     longest = 0
     for _ in range(16):
         s, now = store.state["security"], time.time()
-        if not s["pending"] or now - begun + 1.3 * longest > 200:
+        new = [e for e in s["pending"].values() if "ident" not in e]
+        if not new or now - begun + 1.3 * longest > 200:
             return
-        e = min(s["pending"].values(), key=lambda e: first(s, e))
+        e = min(new, key=lambda e: first(s, e))
         text = describe(conf, known, s, e, s["recent"])
         try:
             with store.pause():
                 option, p, model = decide.ask_decider(conf, "security", text)
-        except decide.Refused as err:
-            option, p, model = "look", 0.0, f"could not read this ({err})"
+        except decide.Refused:
+            option, p, model = "look", 0.0, "unread"
         longest = max(longest, time.time() - now)
         s = store.state["security"]
-        s["pending"].pop(e["key"], None)
-        # What is normal and happens on most days need not be asked about daily. A mixed bag is
-        # never settled: someone could fill it with harmless things first.
-        usual = option == "expected" and len(before(s, e)) >= 5
-        s["judged"][e["key"]] = now + (HOUR if e["key"].endswith("|many") else 7 * DAY if usual else DAY)
-        verdict(conf, known, store, e, option, p, model)
-        store.save()
+        if e["key"] not in s["pending"]:
+            continue
+        answer = [option, round(p, 3), model]
+        second = {"first": answer, "answer": None, "reason": "", "who": ""}
+        if decide.hand_over(conf, "security", option, p):
+            ident = decide.digest("second", e["key"], e["t"])
+            second = decide.second_opinion(conf, store, ident, "security", text, answer, background(store, s, e))
+            if second is None:
+                s["pending"][e["key"]].update(ident=ident, first=answer)
+                store.save()
+                continue
+        finish(conf, known, store, e["key"], second)
 
 
-def verdict(conf, known, store, e, option, p, model):
-    s, on = store.state["security"], e["agent"]
+def background(store, s, e):
+    """What our own program knows about this machine, for the second level."""
+    days = collections.Counter()
+    for key, seen in s["history"].items():
+        agent, rule = key.split("|", 1)
+        if agent == e["agent"]:
+            days[rule] = len(seen)
+    elsewhere = sorted({a["agent"] for a in s["recent"] if a["rule"] == e["rule"] and a["agent"] != e["agent"]})
+    updated = s["updated"].get(e["agent"])
+    lines = [f"Last package update on this machine: {dt.datetime.fromtimestamp(updated):%a %Y-%m-%d %H:%M}." if updated else "No package update on this machine in the records.",
+             f"The same rule fired in the last hour on: {', '.join(elsewhere[:8]) or 'no other machine'}.",
+             f"Usual rules on this machine (days seen of the last 14): {', '.join(f'{r}: {n}' for r, n in days.most_common(8)) or 'none yet'}."]
+    past = [d for d in decide.decisions(store.journal()).values() if d["kind"] == "security" and "label" in d and d["target"].startswith(e["agent"] + "|")][-5:]
+    lines += [f"The owner's verdict on an earlier alarm there: {clean(d.get('text'), 140)} -> {d['label']}" for d in past]
+    return "\n".join(lines)
+
+
+def finish(conf, known, store, key, second):
+    """The last word on one event, from one or two models."""
+    s, now = store.state["security"], time.time()
+    e = s["pending"].pop(key)
+    option, p, model = second["first"]
+    last = second["answer"] or option
+    # What is normal and happens on most days need not be asked about daily. A mixed bag is
+    # never settled: someone could fill it with harmless things first.
+    usual = option == last == "expected" and len(before(s, e)) >= 5
+    s["judged"][key] = now + (HOUR if key.endswith("|many") else 7 * DAY if usual else DAY)
+    verdict(conf, known, store, e, option, p, model, second)
+    store.save()
+
+
+def verdict(conf, known, store, e, option, p, model, second):
+    s, on, who = store.state["security"], e["agent"], second["who"]
     text = clean(f"{on}: {e['what']}{' ' + e['file'] if e['file'] else ''}", 200) + (f" ({e['n']}x)" if e["n"] > 1 else "")
-    started = any(STARTS.match(f) for f in e["files"])
-    if option != "now":
-        if option == "look" or started:  # a new cron job or service is worth a line, whatever the model thinks
+    said = f"First look: '{option}' ({p:.0%}). Second look, by a stronger model: '{second['answer']}'. {second['reason']}" if who else \
+        f"The decision model says '{option}' ({p:.0%})."
+    last, sure = (second["answer"], True) if who else (option, p >= decide.sure(conf, "security"))
+    if last != "now" and not (option == "now" and p >= decide.sure(conf, "security")):
+        started = any(STARTS.match(f) for f in e["files"])
+        if last == "look" or option != "expected" or started:  # a new cron job or service is worth a line, whatever they think
             s["day"]["look"] = (s["day"]["look"] + [text])[-60:]
         return
-    exam = store.state.get("exam") or {}
-    proven = exam.get("security") and exam.get("model") == model and exam.get("questions") == decide.exam_id(conf)
-    if p < decide.sure(conf, "security"):
+    exam = decide.examined(conf, store, decide.chain(model, who))
+    if last != "now":  # the second look disagrees with a clear alarm: that is worth knowing, not worth hiding
+        priority, title = 2, f"Probably harmless, but have a look: {on}"
+    elif not sure:
         # Text planted by an intruder makes the model less sure long before it turns it around.
         priority, title = 2, f"Not sure, but have a look: {on}"
-    elif proven:
+    elif exam.get("security"):
         priority, title = 4, f"This could be an intruder: {on}"
     else:
         priority, title = 3, f"Look at this: {on}"
-    raise_alarm(store, on, priority, title, f"{e['what']}: {e['file'] or e['log'][:300]}", f"The decision model finds this urgent ({p:.0%}). It can be wrong.",
-                why=f"the model says 'now' ({p:.0%})", p=round(p, 3), model=model, did="done" if proven else "recorded")
+    raise_alarm(store, on, priority, title, f"{e['what']}: {e['file'] or e['log'][:300]}", f"{said}\nBoth can be wrong." if who else f"{said} It can be wrong.",
+                why=clean(said, 300), p=p, model=decide.chain(model, who), did="done" if exam.get("security") else "recorded",
+                **({"second": who} if who else {}))
     send(conf, store, known)
 
 
@@ -436,7 +483,7 @@ def rules(conf, store, known, feed, now):
             s["day"]["settled"][why] = s["day"]["settled"].get(why, 0) + e["n"]
         elif key not in s["judged"]:
             old = s["pending"].get(key)
-            s["pending"][key] = {**e, "n": e["n"] + (old["n"] if old else 0)}
+            s["pending"][key] = {**(old or {}), **e, "n": e["n"] + (old["n"] if old else 0)}
     for key, e in list(s["pending"].items()):
         if now - e["t"] > 6 * HOUR:  # the model was away or too busy: then you have to
             del s["pending"][key]

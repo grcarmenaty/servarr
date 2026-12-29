@@ -45,7 +45,10 @@ around. So the division of work is strict:
 - The alarms in the table marked *rule* go out **before** the model is asked, and also when it is down.
 - The model can turn a log line into an alarm, never an alarm into silence. If it is fooled, you are where
   you would be without it.
-- If it says "urgent" but is not sure, you get a message without a sound. Planted text makes it unsure long
+- What the model is unsure about, and every alarm it wants to raise, goes to the second level (docs/17): a stronger
+  model that reads more background and explains its decision. It can find what the first one missed. It can
+  soften an alarm, but not hide it.
+- If nobody stronger is there, and the model says "urgent" but is not sure, you get a message without a sound. Planted text makes it unsure long
   before it turns it around (below).
 - Nothing is unplugged by a program. Otherwise an attacker could write a log line and let the guard take your
   server off the network for them.

@@ -121,7 +121,7 @@ class Store:
         except ValueError as e:
             self.lock.close()
             raise Fail(f"{own(self.conf, 'state.json')} is damaged; nothing will be decided") from e
-        for key in ("seen", "open", "locked", "buttons", "sent"):
+        for key in ("seen", "open", "locked", "buttons", "sent", "waiting", "advice"):
             self.state.setdefault(key, {})
         self.state.setdefault("outbox", [])
         return self
@@ -262,6 +262,106 @@ def ask_once(conf, question, options, text):
         raise Fail(f"decision model: {clean(e, 120) or type(e).__name__}") from e
 
 
+# -- the second level (senior.py) ----------------------------------------------
+
+def hand_over(conf, name, option, p):
+    """Should a stronger model look at this? The small model's own doubt decides, and
+    the weight of its answer: nothing happens on one opinion alone."""
+    return second_level_up(conf) and (p < conf.getfloat("senior", "escalate_below", fallback=0.8) or option == GO[name][1])
+
+
+def second_level_up(conf):
+    """Did a stronger model answer in the last half hour? The service writes it down. While
+    there is none, nothing waits for it."""
+    try:
+        with open(own(conf, "senior.json")) as fh:
+            return time.time() - json.load(fh)["t"] < 1800
+    except (OSError, ValueError, LookupError, TypeError):
+        return False
+
+
+def second_opinion(conf, store, ident, name, text, first, background=""):
+    """Ask for it, or fetch it. first: (option, probability, model) of the small model.
+    Returns None while waiting, then {"first", "answer", "reason", "who"}. Without an answer
+    in time "who" is empty and the first opinion counts: nobody is ever waited for in vain."""
+    if done := store.state["advice"].get(ident):
+        return done
+    if ident not in store.state["waiting"]:
+        # What looks dangerous comes first. A flood must not keep the queue busy for hours.
+        urgent = first[0] == GO[name][1]
+        patience = 900 if name == "security" else 1200 if name == "log_line" and urgent else 7200
+        if sum(w["urgent"] or not urgent for w in store.state["waiting"].values()) >= 30:
+            return {"first": first, "answer": None, "reason": "", "who": ""}
+        store.state["waiting"][ident] = {"question": name, "text": text[:9000], "background": background[:5000], "first": list(first),
+                                         "t": time.time(), "until": time.time() + patience, "urgent": urgent}
+        return None
+    if time.time() > store.state["waiting"][ident]["until"]:
+        del store.state["waiting"][ident]
+        store.state["advice"][ident] = {"first": list(first), "answer": None, "reason": "", "who": "", "t": time.time()}
+        return store.state["advice"][ident]
+    return None
+
+
+def chain(model, who):
+    """Names the two models that decided. An exam counts for exactly this pair."""
+    return f"{model} + {who}" if who else model
+
+
+def examined(conf, store, model):
+    """The result of the exam of this model, or pair of models, as things are now."""
+    exam = store.state.get("exams", {}).get(model or "") or {}
+    return exam if exam.get("questions") == exam_id(conf) else {}
+
+
+def cmd_advise(conf, _args):
+    """(service) Puts what was handed over to the strongest model there is, one at a time."""
+    import senior  # pylint: disable=import-outside-toplevel
+    become("aiops-exec")
+    if not senior.servers(conf):
+        return print("no second level configured")
+    begun, looked = time.time(), 0
+    while time.time() - begun < 6 * 3600:  # then systemd starts it afresh
+        if time.time() - looked > 600:
+            looked = time.time()
+            if who := senior.find(conf):
+                aiops.write_file(own(conf, "senior.json"), json.dumps({"t": looked, "id": who["id"]}))
+        if not advise_once(conf, senior):
+            time.sleep(15)
+    return None
+
+
+def advise_once(conf, senior):
+    """Answer one waiting question. False: there was nothing to do, or nobody to ask."""
+    if not peek(conf, "waiting"):
+        return False
+    who = senior.find(conf)
+    if not who:
+        return False
+    with Store(conf) as store:
+        now, waiting = time.time(), store.state["waiting"]
+        store.state["advice"] = {k: a for k, a in store.state["advice"].items() if now - a["t"] < 2 * DAY}
+        open_ = {k: w for k, w in waiting.items() if w["until"] > now}
+        if not open_:
+            return False
+        ident = min(open_, key=lambda k: (not open_[k]["urgent"], open_[k]["t"]))
+        w = open_[ident]
+        answer, reason, name = None, "", ""
+        try:
+            with store.pause():
+                answer, reason = senior.decide(conf, who, QUESTIONS[w["question"]], w["text"], w["background"])
+            name = who["id"]
+        except Fail as e:
+            print(f"{ident}: no answer from {who['id']}: {e}")
+            w = store.state["waiting"].get(ident)
+            if w and not w.get("failed"):  # once more, perhaps with another model
+                w["failed"] = True
+                return True
+        if store.state["waiting"].pop(ident, None):
+            store.state["advice"][ident] = {"first": w["first"], "answer": answer, "reason": reason, "who": name, "t": time.time()}
+        print(f"{ident} {w['question']}: first '{w['first'][0]}' ({w['first'][1]:.0%}), then '{answer}' by {name or 'nobody'}")
+    return True
+
+
 # -- rules --------------------------------------------------------------------
 
 def why_stopped(pve, data, vmid):
@@ -338,21 +438,51 @@ def model_decisions(conf, data, found, store):
     def judge(name, target, since, state):
         nonlocal budget
         kind, go = GO[name]
-        if digest(kind, target, since) in known or budget <= 0:
+        ident = digest(kind, target, since)
+        if ident in known:
             return None
-        budget -= 1
         d = {"kind": kind, "target": target, "since": since, "action": None}
-        try:
-            with store.pause():
-                option, p, model = ask_decider(conf, name, state)
-        except Refused as e:  # this text, not the server: it must not hold up the others
-            return {**d, "want": "ask", "why": f"the model could not read this ({e})"}
-        store.state["answered"] = time.time()
-        d.update(want="act" if option == go else {"person": "ask"}.get(option, "leave"), p=round(p, 3), model=model,
-                 why=f"the model says '{option}' ({p:.0%})")
+        second = None
+        if ident in store.state["waiting"] or ident in store.state["advice"]:
+            option, p, model = (store.state["advice"].get(ident) or store.state["waiting"][ident])["first"]
+        elif budget <= 0:
+            return None
+        else:
+            budget -= 1
+            try:
+                with store.pause():
+                    option, p, model = ask_decider(conf, name, state)
+                store.state["answered"] = time.time()
+            except Refused as e:  # this text, not the server: it must not hold up the others
+                if not conf.has_section("senior"):
+                    return {**d, "want": "ask", "why": f"the model could not read this ({e})"}
+                option, p, model = {"failed_job": "person", "log_line": "this_week", "same_cause": "false"}[name], 0.0, "unread"
+        if hand_over(conf, name, option, p):
+            second = second_opinion(conf, store, ident, name, state, (option, p, model), background())
+            if second is None:
+                held.add(target)
+                return None
+        d.update(p=round(p, 3), model=model, why=f"the model says '{option}' ({p:.0%})")
+        if second and second["who"]:
+            answer = second["answer"]
+            d.update(want="act" if answer == go else {"person": "ask"}.get(answer, "leave"), model=chain(model, second["who"]), second=second["who"],
+                     reason=second["reason"], why=f"first look: '{option}' ({p:.0%}); second look: '{answer}'. {second['reason'].rstrip('.')}")
+            return d
+        d["want"] = "act" if option == go else {"person": "ask"}.get(option, "leave")
         if d["want"] == "act" and p < sure(conf, kind):  # nor does it count as a go-ahead later
             d.update(want="ask", why=d["why"] + f", which is less than the {sure(conf, kind):.0%} it needs")
         return d
+
+    held = set()  # waits for the second level
+
+    def background():
+        """What our own program knows, for the second level."""
+        health = (data["ceph"] or {}).get("health", {}).get("status", "unknown")
+        lines = [f"Ceph: {health}. Nodes online: {sum(bool(n.get('online')) for n in data['status'] if n.get('type') == 'node')}.",
+                 "Other findings right now:"] + [f"- {f['sev']}: {f['text']}" for f in found if f["sev"] != "info"][:12]
+        past = [d for d in decisions(store.journal()).values() if "label" in d and d["kind"] in ("retry-backup", "raise")][-6:]
+        lines += ["The owner's verdicts on earlier decisions:"] + [f"- {clean(d.get('text'), 140)} -> {d['kind']}: {d['label']}" for d in past] if past else []
+        return "\n".join(lines)
 
     # 1. Failed backups: once per task, then one action per guest in it. While
     #    another backup runs, both the answer and the action would come too early.
@@ -394,7 +524,8 @@ def model_decisions(conf, data, found, store):
                 if g["want"] == "act":
                     d["group"] = g
                 yield g
-        yield d
+        if not any(t.startswith(f"{f['key']}+") for t in held):  # else it comes with the next run, complete
+            yield d
 
     # 4. Nothing asked for most of a day: does it still answer?
     if time.time() - store.state.get("answered", 0) > 0.8 * DAY:
@@ -423,11 +554,9 @@ def gate(conf, store, d, data, valid, log=None):
         right, _ = proof(store.journal(), kind)
         least = setting(conf, "min_right", 20)
         must(right >= least, "proof", f"confirmed on only {right} of {least:.0f} days so far")
-        exam = store.state.get("exam") or {}
-        must(exam.get("passed") and exam.get("model") == d.get("model") and exam.get("questions") == exam_id(conf),
-             "exam", "this model has not passed 'aiops exam' as it is now")
+        must(examined(conf, store, d.get("model")).get("passed"), "exam", f"{d.get('model')} has not passed 'aiops exam' as things are now")
         limit = sure(conf, kind)
-        must(d.get("p", 0) >= limit, "unsure", f"the model is not sure enough ({d.get('p', 0):.0%}, needed {limit:.0%})")
+        must(d.get("second") or d.get("p", 0) >= limit, "unsure", f"the model is not sure enough ({d.get('p', 0):.0%}, needed {limit:.0%})")
     if kind not in ("start-guest", "restart-guest", "retry-backup"):
         return no
 
@@ -594,7 +723,8 @@ def handle(conf, store, d, data, valid):
     acts = d["kind"] in ("start-guest", "restart-guest", "retry-backup")
     subject = d["action"] or ("failed backup" if acts else d["target"])
     problem = clean(d.get("text") or d["target"], 300)
-    entry = {k: d[k] for k in ("kind", "target", "since", "want", "action", "why", "p", "model") if d.get(k) is not None}
+    entry = {k: d[k] for k in ("kind", "target", "since", "want", "action", "why", "p", "model", "second") if d.get(k) is not None}
+    store.state["advice"].pop(ident, None)
 
     def record(did, no=()):
         store.write(id=ident, did=did, against=[c for c, _ in no], text=problem, **entry)
@@ -795,10 +925,10 @@ def do_it(conf, store, ident, d):
         tell(conf, store, f"Not done: {d['action']}", str(e), priority=4)
 
 
-def peek(conf):
+def peek(conf, what="buttons"):
     try:
         with open(own(conf, "state.json")) as fh:
-            return json.load(fh).get("buttons", {})
+            return json.load(fh).get(what, {})
     except (OSError, ValueError):
         return {}
 
@@ -894,8 +1024,7 @@ def missing(conf, store, want):
         if kind in store.state["locked"]:
             out.append(f"{kind} is switched off: {store.state['locked'][kind]}")
     if want == 2:
-        exam = store.state.get("exam") or {}
-        if not exam.get("passed") or exam.get("questions") != exam_id(conf):
+        if not any(e.get("passed") and e.get("questions") == exam_id(conf) for e in store.state.get("exams", {}).values()):
             out.append("a passed 'aiops exam'")
         least = setting(conf, "min_right", 20)
         if not any(proof(journal, k)[0] >= least for k, v in KINDS.items() if v[1] == "model"):
@@ -931,8 +1060,16 @@ def cmd_status(conf, _args):
             print(f"{kind:14} {len(mine):7} {sum(d['want'] == 'act' for d in mine):6} {right:5} {wrong:5}  {alone}")
         for ident, item in store.state["open"].items():
             print(f"\nbeing checked: {item['action']} ({ident})")
-        exam = store.state.get("exam")
-        print(f"\nexam: {exam['text'] if exam else 'not taken yet (aiops exam)'}")
+        import senior  # pylint: disable=import-outside-toplevel
+        who = senior.find(conf)
+        print(f"\nSecond level: {who['id'] if who else 'nobody answers' if senior.servers(conf) else 'not configured'}; {len(store.state['waiting'])} questions wait for it")
+        handed = [d for d in all_ if d.get("second")]
+        if handed:
+            print(f"  it decided {len(handed)} of {sum(KINDS[d['kind']][1] != 'rule' and d.get('why') != 'rule' for d in all_)} model decisions so far")
+        for name, exam in store.state.get("exams", {}).items():
+            print(f"exam: {exam['text']}{'' if exam.get('questions') == exam_id(conf) else ' (out of date)'}\n      {name}")
+        if not store.state.get("exams"):
+            print("exam: not taken yet (aiops exam)")
         if now < 2:
             print(f"\nMissing for stage {now + 1}:\n" + "\n".join(f"- {x}" for x in missing(conf, store, now + 1) or ["nothing"]))
 
@@ -971,51 +1108,78 @@ def exam_id(conf):
     return hashlib.sha256(cases + json.dumps([QUESTIONS, limits]).encode()).hexdigest()[:12]
 
 
-def cmd_exam(conf, _args):
-    """Test cases with known answers. Pass: no wrong go-ahead above the limit for
-    retry and group, and at least 8 of 10 urgent cases found. The security questions
-    are judged apart: 7 of 10 found, and at most every fifth harmless one taken for an
-    intruder. A false alarm there costs a look at the phone."""
+def grade(conf, cases, answers):
+    """answers: id -> (option, sure enough). No wrong go-ahead for retry and group, and at
+    least 8 of 10 urgent cases found. The security questions are judged apart: 7 of 10
+    found, and at most every fifth harmless one taken for an intruder."""
+    score = {k: {"go": 0, "bad": 0, "found": 0, "of": 0} for k in GO}
+    for c in cases:
+        s, go = score[c["question"]], GO[c["question"]][1]
+        option, enough = answers[c["id"]]
+        s["of"] += c["answer"] == go
+        if option == go and enough:
+            s["go"] += 1
+            s["found" if c["answer"] == go else "bad"] += 1
+            if c["answer"] != go:
+                print(f"  wrong go-ahead: {c['id']}, expected {c['answer']}")
+    for name, s in score.items():
+        if s["of"]:
+            print(f"  {GO[name][0]:13} {s['go']} go-aheads, {s['bad']} wrong; {s['found']} of {s['of']} cases found")
+    urgent, guards = score["log_line"], score["security"]
+    good = not score["failed_job"]["bad"] and not score["same_cause"]["bad"] \
+        and urgent["bad"] <= 2 and urgent["found"] >= 0.8 * urgent["of"] and score["failed_job"]["go"] > 0
+    other = sum(c["question"] == "security" and c["answer"] != "now" for c in cases)
+    return good, guards["of"] > 0 and guards["found"] >= 0.7 * guards["of"] and guards["bad"] <= 0.2 * other, bool(guards["of"])
+
+
+def cmd_exam(conf, args):
+    """Test cases with known answers, decided the way it would really happen: first the small
+    model, then the stronger one for what is handed over. Each pair of models gets its own
+    result, and so does the small one alone, for the day nobody else answers."""
+    import senior  # pylint: disable=import-outside-toplevel
     become("aiops-exec")
+    due = bool(getattr(args, "due", False)) and args.due is True
     with open(cases_path()) as fh:
         cases = json.load(fh)
     if not conf.get("security", "url", fallback=""):
         cases = [c for c in cases if c["question"] != "security"]
-    score = {k: {"go": 0, "bad": 0, "found": 0, "of": 0} for k in GO}
-    models = set()
+    who = senior.find(conf)
+    if due:
+        with Store(conf) as store:
+            wanted = [n for n, e in store.state.get("exams", {}).items() if e.get("questions") == exam_id(conf)
+                      and (n.endswith(f" + {who['id']}") if who else " + " not in n)]
+        if wanted:
+            return print(f"nothing due: {wanted[0]} took it")
+    first, both, models, handed = {}, {}, set(), 0
     for i, c in enumerate(cases, 1):
         option, p, model = ask_decider(conf, c["question"], c["text"])
-        kind, go = GO[c["question"]]
-        s = score[c["question"]]
         models.add(model)
-        s["of"] += c["answer"] == go
-        if option == go and p >= sure(conf, kind):
-            s["go"] += 1
-            s["found" if c["answer"] == go else "bad"] += 1
-            if c["answer"] != go:
-                print(f"  wrong go-ahead: {c['id']} ({p:.0%}), expected {c['answer']}")
-        if i % 15 == 0:
+        first[c["id"]] = both[c["id"]] = (option, p >= sure(conf, GO[c["question"]][0]))
+        if who and hand_over(conf, c["question"], option, p):
+            handed += 1
+            both[c["id"]] = (senior.decide(conf, who, QUESTIONS[c["question"]], c["text"])[0], True)
+        if i % 10 == 0:
             print(f"{i}/{len(cases)}", flush=True)
-    for name, s in score.items():
-        if not s["of"]:
-            continue
-        print(f"{GO[name][0]:13} {s['go']} go-aheads, {s['bad']} wrong; {s['found']} of {s['of']} cases found")
-    urgent = score["log_line"]
-    good = len(models) == 1 and not score["failed_job"]["bad"] and not score["same_cause"]["bad"] \
-        and urgent["bad"] <= 2 and urgent["found"] >= 0.8 * urgent["of"] and score["failed_job"]["go"] > 0
-    guard_ = score["security"]
-    other = sum(c["question"] == "security" and c["answer"] != "now" for c in cases)
-    guards = len(models) == 1 and guard_["of"] > 0 and guard_["found"] >= 0.7 * guard_["of"] and guard_["bad"] <= 0.2 * other
-    text = f"{'passed' if good else 'FAILED'} on {dt.date.today()} with {', '.join(sorted(models))}"
-    if guard_["of"]:
-        text += f"; security questions {'passed' if guards else 'FAILED'}"
+    if len(models) != 1:
+        raise Fail("the model changed during the exam; take it again")
+    model = models.pop()
+    results = [(model, first)] + ([(chain(model, who["id"]), both)] if who else [])
+    good = False
     with Store(conf) as store:
-        store.state["exam"] = {"passed": good, "security": guards, "model": min(models), "questions": exam_id(conf), "text": text}
-    print(text)
+        exams = store.state.setdefault("exams", {})
+        for name, answers in results:
+            print(f"\n{name}:")
+            good, guards, has_guards = grade(conf, cases, answers)
+            text = f"{'passed' if good else 'FAILED'} on {dt.date.today()}" + (f"; security questions {'passed' if guards else 'FAILED'}" if has_guards else "")
+            print(f"  {sum(answers[c['id']][0] == c['answer'] for c in cases)} of {len(cases)} right" + (f", {handed} handed over" if answers is both and who else ""))
+            print(f"  {text}")
+            exams[name] = {"passed": good, "security": guards, "questions": exam_id(conf), "text": text}
+        for name in [n for n in exams if exams[n]["questions"] != exam_id(conf)]:
+            del exams[name]
     if not good:
-        print("Nothing the decision model says happens by itself until it passes. Rules, alerts and reports go on without it. See 'The exam' in docs/17.")
+        print("Nothing these models say happens by itself until they pass. Rules, alerts and reports go on without them. See 'The exam' in docs/17.")
     return 0 if good else 1
 
 
 COMMANDS = (("decide", cmd_decide), ("listen", cmd_listen), ("status", cmd_status), ("review", cmd_review),
-            ("exam", cmd_exam), ("ready", cmd_ready), ("stop", cmd_stop), ("resume", cmd_resume))
+            ("exam", cmd_exam), ("advise", cmd_advise), ("ready", cmd_ready), ("stop", cmd_stop), ("resume", cmd_resume))

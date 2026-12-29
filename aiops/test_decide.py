@@ -77,7 +77,7 @@ class Decide(base.Base):
 
     def prove(self, *kinds, right=20):
         with decide.Store(self.conf) as s:
-            s.state["exam"] = {"passed": True, "model": MODEL, "questions": decide.exam_id(self.conf), "text": "x"}
+            s.state.setdefault("exams", {})[MODEL] = {"passed": True, "questions": decide.exam_id(self.conf), "text": "x"}
             for kind in kinds:
                 for i in range(right):
                     s.write(id=f"{kind}{i}", kind=kind, target="x", want="act", why="w", did="recorded",

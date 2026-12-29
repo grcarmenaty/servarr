@@ -186,7 +186,7 @@ class Guard(test_decide.Decide):
     # -- the model --
     def proven(self):
         with decide.Store(self.conf) as s:
-            s.state["exam"] = {"passed": True, "security": True, "model": test_decide.MODEL, "questions": decide.exam_id(self.conf), "text": "x"}
+            s.state["exams"] = {test_decide.MODEL: {"passed": True, "security": True, "questions": decide.exam_id(self.conf), "text": "x"}}
 
     def test_the_model_adds_an_alarm(self):
         self.option["choice"] = "now"
@@ -215,7 +215,8 @@ class Guard(test_decide.Decide):
         self.watch(alert(5402, "sudo", log="COMMAND=/tmp/x"))
         self.assertEqual(self.titles(), [])
         self.assertIn("servarr: sudo", self.run_cmd(guard.cmd_security))
-        self.clock.return_value += 86400
+        day = decide.dt.datetime.fromtimestamp(self.clock.return_value).replace(hour=12) + decide.dt.timedelta(days=1)
+        self.clock.return_value = day.timestamp()  # at noon: the summary waits for the morning
         self.watch()
         self.assertIn("things to look at", self.titles()[-1][1])
 

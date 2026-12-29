@@ -674,6 +674,10 @@ def cmd_check(conf, _args):
         step("phone buttons", replies)  # run as aiops-exec; the rest is tested as aiops
         step("decision model", lambda: "says '{}' ({:.0%}), model {}".format(
             *decide.ask_decider(conf, "log_line", "systemd[1]: Started Daily apt download activities.")))
+        if conf.has_section("senior"):
+            import senior  # pylint: disable=import-outside-toplevel
+            who = senior.find(conf)  # not a failure: without one the first level decides, and asks you more often
+            print(f"ok    second level: {who['id']}" if who else "--    second level: no larger model answers right now (docs/17)")
         if conf.get("security", "url", fallback=""):
             step("security alerts", lambda: guard.check(conf))
         return 1 if bad else 0
@@ -841,6 +845,8 @@ def main(argv=None):
             p.add_argument("stage", type=int, choices=(1, 2))
         elif name in ("stop", "resume"):
             p.add_argument("what", nargs="*")
+        elif name == "exam":
+            p.add_argument("--due", action="store_true", help="only if a new pair of models has not taken it yet")
         elif name in ("isolate", "reconnect"):
             p.add_argument("guest")
         elif name == "quiet":

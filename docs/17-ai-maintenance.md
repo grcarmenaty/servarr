@@ -26,6 +26,7 @@ stage at a time, after it has shown that it is right.
 |---|---|---|
 | **Rules** | rate each problem, send alerts, settle the clear cases | invent an action |
 | **Decision model** (d3-mini, docs/16) | answers a fixed question about a log with one of the given options and a probability | write text, name an action or a guest, see a password, silence an alert |
+| **Second level** (the strongest model there is) | decides what the decision model hands over, from the same options, and says why | do more than the decision model may |
 | **Chat model** | explains the daily report, picks proposals from a list | run anything, change a severity |
 | **Gate** | lets a decision through only if every condition below holds | be argued with: it reads no text |
 | **You** | set the stage, judge decisions, approve what the gate stops | – |
@@ -40,6 +41,40 @@ attempt, or one message too many.
 The chat model's analysis can be plainly false. In a test it wrote "I have started it for
 you", when nothing had been started. Trust the findings, `aiops status` and
 `/var/lib/aiops-exec/actions.jsonl`, and never run a command that appears only in the analysis.
+
+## The second level
+
+The decision model answers in one glance, in seconds. It does not decide alone when
+
+- **it is not sure**: below 80%, or it could not read the text;
+- **its answer would have an effect**: an action, an alarm, a message.
+
+Then a stronger model takes over. It reads the same text and what the agent knows about the machine, writes
+two to four sentences of reasoning, and picks one of the same options. **Its answer counts.** You get the reasoning
+with the message.
+
+```
+ question ──► decision model ──sure, and nothing would happen──► done
+                    │
+                    └─ unsure, or it matters ──► second level ──► gate / alarm rules, as before
+                                                  │   │
+                                          a card is up   no card: the model on the processor
+```
+
+Which model takes this role without a card is being measured; the result will be here.
+
+Which model answers is found out for every question. Nothing has to be switched over when a card arrives, or
+when it fails.
+
+What the second level **cannot** do:
+
+- **Loosen a guardrail.** Every condition below holds for it, too. It only replaces the answer.
+- **Hold something up.** Alarms of the rules never pass through it. If it does not answer in 15 minutes
+  (security) or two hours (a failed backup), the first answer counts.
+- **Hide an alarm.** If the decision model was clearly alarmed and the second level disagrees, you still get a
+  message, without a sound and with both opinions.
+
+`pct exec 109 -- aiops status` shows who it is, what waits for it, and how much it has decided.
 
 ## Install
 
@@ -136,6 +171,10 @@ known answers, about 10 minutes on the CPU.
 pct exec 109 -- aiops exam
 ```
 
+Each case is decided the way it would really happen, with the second level. **Every pair of models needs its own
+pass.** So when a card arrives, the agent goes back to asking you until the new pair has taken the exam. It does
+that by itself, at 02:40 the next night.
+
 It allows no wrong go-ahead for a backup, and at most two false alarms. With Wazuh it also asks the security
 questions (docs/21), which are judged separately. **If it fails**, nothing
 the model says happens by itself, but it goes on recording and asking. Rules, alerts, reports and
@@ -191,8 +230,8 @@ Before anything runs without you, **all** of these must hold. Otherwise it asks,
 | **Emergency stop** | off. If its file cannot be read, that counts as on |
 | **Stage** | high enough. The stage is a file only root can write |
 | **Kind** | not switched off after a failure |
-| **Proof** | (model) confirmed on 20 days without a mistake in between, and the exam passed by exactly this model, questions and limits |
-| **Sure enough** | (model) 70% for a backup or an alarm |
+| **Proof** | (model) confirmed on 20 days without a mistake in between, and the exam passed by exactly this pair of models, questions and limits |
+| **Sure enough** | (model) decided by the second level. Without one: 70% for a backup or an alarm |
 | **Guest** | on your list, not locked by another task |
 | **Cluster** | all nodes online, quorum, Ceph `HEALTH_OK`, nothing unreadable |
 | **Cause** | start: Proxmox's task log shows that nobody stopped it. Restart: it is the only dead guest, and has run for 15 minutes. Two checks in a row |
@@ -243,7 +282,7 @@ login. At home the messages travel unencrypted, like everything on `home.lan`.
 | User in LXC 109 | Runs | Can read |
 |---|---|---|
 | `aiops` | alerts, report | the read-only Proxmox key |
-| `aiops-exec` | decisions, buttons, security guard (docs/21) | the read-only key; the action key **only at stage 1 and 2** |
+| `aiops-exec` | decisions, second level, buttons, security guard (docs/21) | the read-only key; the action key **only at stage 1 and 2** |
 | `root` | what you type | everything |
 
 The program makes only the three calls above, and can unplug the guests in `AIOPS_ISOLATE_GUESTS` from the
@@ -288,7 +327,7 @@ that mistake.
 | Use the original model for reports | needs a P40 of its own: set it to `local-stock` in `GPU_MODELS` (docs/18). Then `name = local-stock` and port `8081` in `url` there. While that card is down, reports come without analysis |
 | Self-test | `pct exec 109 -- runuser -u aiops -- aiops check`, and the same with `-u aiops-exec` for the buttons and the decision model |
 | Report now | `pct exec 109 -- systemctl start aiops-report` (returns when it is done, which can take minutes) |
-| Logs | `pct exec 109 -- journalctl -u aiops-alerts -u aiops-report -u aiops-decide -u aiops-listen` |
+| Logs | `pct exec 109 -- journalctl -u aiops-alerts -u aiops-report -u aiops-decide -u aiops-senior -u aiops-listen` |
 | Every decision, with reason and outcome | `/var/lib/aiops-exec/journal.jsonl` |
 | Program tests | `python3 aiops/test_aiops.py`, `python3 aiops/test_decide.py` |
 

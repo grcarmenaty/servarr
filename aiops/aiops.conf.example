@@ -30,6 +30,22 @@ url = http://@AI_IP@:8082/v1
 key_file = /etc/aiops/decider.key
 timeout = 120
 
+[senior]
+# The second level (docs/17): a stronger model for what the decision model hands over.
+# Both go to the router of the AI server. It answers with a graphics card when one is up,
+# otherwise with the model on the processor. The agent finds out which one it was.
+gpu_url = http://@AI_IP@:8080/v1
+cpu_url = http://@AI_IP@:8080/v1
+name = local-main
+key_file = /etc/aiops/model.key
+# Handed over: answers less sure than this, and all that would have an effect.
+escalate_below = 0.8
+# A smaller model than this (in gigabytes) is no second level.
+min_gigabytes = 4
+# Seconds for one answer.
+gpu_timeout = 180
+cpu_timeout = 600
+
 [ntfy]
 url = http://@NTFY_IP@
 topic = cluster

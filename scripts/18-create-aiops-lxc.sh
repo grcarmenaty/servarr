@@ -123,7 +123,7 @@ for pair in pairs:
     text = text.replace(key, value)
 open(out, "w").write(text)
 PY
-for f in aiops.py decide.py guard.py cases.json; do put "${REPO_DIR}/aiops/$f" "/root/$f"; done
+for f in aiops.py decide.py guard.py senior.py cases.json; do put "${REPO_DIR}/aiops/$f" "/root/$f"; done
 put "$work/aiops.conf" /root/aiops.conf 644
 put /etc/pve/pve-root-ca.pem /root/pve-root-ca.pem 644
 put "${SCRIPT_DIR}/core/provision-aiops.sh" /root/provision.sh 755
@@ -169,7 +169,7 @@ for name in aiops-exec button; do       # messages with buttons, and the answers
 done
 ai_env '^LLAMA_KEY_AIOPS=' | cut -d= -f2 > "$work/model"
 if [[ -s "$work/model" ]]; then
-    put "$work/model" /etc/aiops/model.key; in_ct chown aiops:aiops /etc/aiops/model.key
+    put "$work/model" /etc/aiops/model.key; share /etc/aiops/model.key     # the report and the second level
     ai_env '^DECIDER_KEY=' | cut -d= -f2 > "$work/decider"
     if [[ -s "$work/decider" ]]; then put "$work/decider" /etc/aiops/decider.key; share /etc/aiops/decider.key
     else warn "the AI server has no decision model yet: deploy it again (deploy-guest.sh ai), then run this script again"; fi
@@ -187,9 +187,9 @@ if [[ -n "$feed" ]]; then
 fi
 
 # Before the questions below: whatever you answer, watching goes on.
-in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer aiops-decide.timer aiops-guard.timer
-in_ct systemctl enable aiops-listen.service
-in_ct systemctl restart aiops-listen.service
+in_ct systemctl enable --now aiops-alerts.timer aiops-report.timer aiops-decide.timer aiops-guard.timer aiops-exam.timer
+in_ct systemctl enable aiops-listen.service aiops-senior.service
+in_ct systemctl restart aiops-listen.service aiops-senior.service
 if grep -q '^tags:.*provisioning' <<<"$(pct config "$ID")"; then pct set "$ID" --delete tags; fi
 
 # ── acting: a second account with rights on the listed guests only ───────
