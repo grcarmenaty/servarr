@@ -186,6 +186,13 @@ class Second(test_guard.Guard):
         self.assertEqual(self.titles(), [])
         self.assertIn("servarr: sudo", self.run_cmd(guard.cmd_security))
 
+    def test_unsure_and_odd_is_a_message_without_a_sound(self):
+        self.option["choice"], self.p, self.verdict = "now", 0.5, "look"
+        self.watch(self.odd())
+        self.advise()
+        self.watch()
+        self.assertEqual(self.titles(), [(2, "Not sure, but have a look: servarr")])
+
     def test_alarms_of_the_rules_wait_for_nobody(self):
         self.watch(test_guard.alert(554, level=5, file="/root/.ssh/authorized_keys", change="added"))
         self.assertEqual([p for p, _ in self.titles()], [5])
