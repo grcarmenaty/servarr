@@ -87,7 +87,8 @@ disks (4 GB for each of three SSDs), and Proxmox and the Ceph services a few mor
 two have to carry its guests as well. `validate-repo.sh` checks both cases for no, one,
 two and three P40 cards in any combination of nodes, and prints what is left. With cards
 it is 3.5 GB in the worst case (1.5 GB with SSDs), so **the cluster is full**: something has to go before
-anything is added. The decision model of the maintenance agent takes 4 GB of it (docs/17).
+anything is added. Without a card it is 2.5 GB (0.5 GB with SSDs), because the AI server then runs the big model on the
+processor (docs/16): `AI_CPU_MODEL="small"` gives 9 GB back.
 
 | Node | Guests by default |
 |------|-------------------|

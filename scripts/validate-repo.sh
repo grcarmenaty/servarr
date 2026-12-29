@@ -79,7 +79,10 @@ echo "== cluster plan (cluster.env, and cluster.local.env if there is one)"
       g "$CLOUDDATA_VMID" cloud-data "$CLOUDDATA_IP" "$CLOUDDATA_MEMORY_MB" $((CLOUDDATA_ROOT_GB + CLOUDDATA_DATA_GB))
       g "$PHOTOS_VMID" photos "$PHOTOS_IP" "$PHOTOS_MEMORY_MB" $((PHOTOS_ROOT_GB + PHOTOS_DATA_GB))
       g "$WAZUH_VMID" wazuh "$WAZUH_IP" "$WAZUH_MEMORY_MB" $((WAZUH_ROOT_GB + WAZUH_DATA_GB))
-      g "$AI_VMID" ai "$AI_IP" "$AI_MEMORY_MB" $((AI_ROOT_GB + AI_DATA_GB))
+      g "$AI_VMID" ai "$AI_IP" "$(ai_memory_mb small)" $((AI_ROOT_GB + AI_DATA_GB))
+      # Without a card the AI server may run the big model; 27-add-p40.sh insists on the small one.
+      [[ "$AI_CPU_MODEL" == big || "$AI_CPU_MODEL" == small ]] || { echo "bad AI_CPU_MODEL must be big or small, not '$AI_CPU_MODEL'"; AI_CPU_MODEL=small; }
+      echo "nocard $AI_VMID $(ai_memory_mb)"; echo "cpumodel $AI_CPU_MODEL"
       # Models live on GPU_STORAGE; only the system disk is on Ceph.
       onceph=0; if [[ "$GPU_STORAGE" == "$VM_POOL" || "$GPU_STORAGE" == "$MEDIA_POOL" ]]; then onceph=$GPU_MODELS_GB; fi
       for i in "${!GPU_VMIDS[@]}"; do echo "worker ${GPU_VMIDS[$i]} ${GPU_NAMES[$i]} ${GPU_IPS[$i]} $GPU_MEMORY_MB ${GUEST_NODE[${GPU_VMIDS[$i]}]:-NONE} $((GPU_ROOT_GB + 1 + onceph))"; done
@@ -112,6 +115,8 @@ for l in sys.stdin:
     elif k == "ip": ips.setdefault(v[1], []).append(v[0])
     elif k == "optout": opt = set(map(int, v))
     elif k == "apart": a, b = map(int, v); apart[a] = b; apart[b] = a
+    elif k == "cpumodel": big = v[0] == "big"
+    elif k == "nocard": nocard = {int(v[0]): int(v[1]) / 1024}
     elif k == "bad": bad(" ".join(v))
 for ip, who in ips.items():
     if len(who) > 1: bad(f"{ip} is used by {who}")
@@ -123,6 +128,8 @@ free = {n: 62 - disks[n] * osd - 3.5 for n in nodes}
 # Cards can arrive in any order: check every combination of nodes that have one.
 for r in range(len(W) + 1):
     low, fits = (99, ""), True
+    if r == 0: cards, G = G, [(*g[:3], nocard.get(g[0], g[3]), *g[4:]) for g in G]      # the AI server with AI_CPU_MODEL
+    elif r == 1: G = cards
     for have in itertools.combinations(W, r):
         where = "+".join(w[4] for w in have) or "none"
         use = {n: sum(g[3] for g in G + list(have) if g[4] == n) for n in nodes}
@@ -139,7 +146,7 @@ for r in range(len(W) + 1):
                 n = at[g[0]] = max(may, key=room.get); room[n] -= g[3]
             low = min(low, (min(room.values(), default=0), f"P40 in {where}, {dead} lost"))
     if low[0] < 0: bad(f"{r} cards: the HA guests do not fit, {-low[0]:.1f} GB short ({low[1]})")
-    elif fits: ok(f"{r} x P40, in any combination of nodes: fits; in the worst case {low[0]:.1f} GB stay free ({low[1]})")
+    elif fits: ok(f"{r} x P40, in any combination of nodes: fits; in the worst case {low[0]:.1f} GB stay free ({low[1]})" + (", with AI_CPU_MODEL=small" if r and big else ""))
 disk = sum(g[5] for g in G + W) * 2**30 / 1e12
 if disk > safe: bad(f"thin disks add up to {disk:.1f} TB, with OSD_DISKS_TB only {safe:.2f} TB are safe: put the media on the NAS (MEDIA_ON), or make a data disk smaller (PHOTOS_DATA_GB, CLOUDDATA_DATA_GB)")
 else: ok(f"disks {disk:.1f} of {safe:.2f} TB on Ceph, with all three workers")

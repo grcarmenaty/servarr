@@ -36,13 +36,13 @@ if [[ ! -x "$APP/llama-$LLAMA_BUILD/llama-server" ]]; then
     chmod 755 "$APP/llama-$LLAMA_BUILD"
     rm -rf "$tmp"
 fi
-sed 's|=/models/|=/mnt/models/gguf/|' "$APP/models/cpu.env" > "$APP/llama.env"
+sed 's|=/models/|=/mnt/models/gguf/|' "$APP/models/@CPU_MODEL@.env" > "$APP/llama.env"
 sed 's|=/models/|=/mnt/models/gguf/|' "$APP/models/decider.env" > "$APP/decider.env"
 sed -n 's/^LLAMA_KEY_[A-Z]*=//p' "$APP/.env" > "$APP/secrets/llama_keys"
 sed -n 's/^DECIDER_KEY=//p' "$APP/.env" > "$APP/secrets/decider_keys"
 chown -R llama:llama "$APP/secrets"
 chmod 700 "$APP/secrets"
-(cd "$APP" && bash fetch-models.sh local-main && bash fetch-models.sh decider)
+(cd "$APP" && bash fetch-models.sh @CPU_MODEL@ && bash fetch-models.sh decider)
 cat > /etc/systemd/system/llama.service <<EOF
 [Unit]
 Description=llama.cpp model server (the small model on the CPU)

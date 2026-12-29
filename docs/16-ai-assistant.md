@@ -15,7 +15,7 @@ later, in any node and in any order. That is docs/18.
               │    router    │  asks every 5 seconds: which card is ready?
               └─┬────┬────┬──┘
      ┌──────────┘    │    └──────────┐        no card ready?
- ┌───▼────┐     ┌────▼───┐     ┌─────▼──┐    a small model on the
+ ┌───▼────┐     ┌────▼───┐     ┌─────▼──┐    a model on the
  │  gpu1  │     │  gpu2  │     │  gpu3  │    front's own CPU answers
  │ node1  │     │ node2  │     │ node3  │
  └────────┘     └────────┘     └────────┘    each: one VM, one card
@@ -30,9 +30,8 @@ later, in any node and in any order. That is docs/18.
 | decision model | answers fixed questions for the maintenance agent, on the CPU; takes 4 GB of the VM | `:8082`, a key only the agent has (docs/17) |
 | Whisper, Piper ([Wyoming](https://github.com/rhasspy/wyoming)) | speech to text, text to speech | `:10300`, `:10301`, no login |
 
-**What to expect without a card.** It proves the whole chain (login, API, voice,
-maintenance reports), but it is slow: a maintenance report took over 3 minutes on
-four busy cores. Fine for a daily report, tiring for chat.
+**What to expect without a card.** Everything works (login, API, voice, maintenance reports), but it is
+slow: about 7 words a second on four cores. Fine for the maintenance agent, tiring for chat.
 
 **The GTX 960 is not used here.** Its 4 GB only fit the same small model as the CPU.
 It is more useful for a desktop VM (docs/15).
@@ -58,9 +57,21 @@ refuse has been removed. They answer without lecturing. Know the price:
 |------|---------|-----|
 | `decider` | the CPU, always | [d3-mini](https://huggingface.co/ggml-org/vllm-d3-mini-GGUF), Apache-2.0. Cannot chat: picks one of the given answers, with a probability. The best of four in our own test. **Not abliterated**, on purpose |
 | `local-main` | a P40 | [OpenUncensored Qwen4-35B-A3B](https://huggingface.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF), Apache-2.0. The only fully unlocked Qwen4 build with independent tests |
-| `local-main` | the CPU, while no card is up | [Qwen3.5-4B Heretic](https://huggingface.co/darrellbest/Qwen3.5-4B-Heretic-GGUF), Apache-2.0. Avoid the huihui 4B build: an independent test found it badly damaged |
+| `local-main` | the CPU, before there is a card (`AI_CPU_MODEL="big"`) | the same 35B model, compressed much harder. Takes 12 GB of memory. As the second level of the maintenance agent it decided clearly better than a 9B model in our test, and faster (docs/17) |
+| `local-main` | the CPU, once there is a card (`"small"`) | [Qwen3.5-4B Heretic](https://huggingface.co/darrellbest/Qwen3.5-4B-Heretic-GGUF), Apache-2.0. Answers while no card is up. Avoid the huihui 4B build: an independent test found it badly damaged |
 | `local-stock` | a P40, if you choose it | the 35B model *before* abliteration |
 | `local-dense` | a P40, if you choose it | [Qwen3.8-27B Heretic](https://huggingface.co/mradermacher/Qwen3.8-27B-heretic-ara-GGUF), Apache-2.0. A light edit that still refuses now and then. Slower, but needs no SSD |
+
+**The big model on the processor** reads an 11.5 GB table from the disk in small pieces, about 6,000 for a
+question of the maintenance agent. With the disk slowed down to the speed of a
+hard disk, such a question took 40 to 80 seconds in our test, instead of 25. For chat it is a better but not a fast partner. Changing between big and small also changes the memory of the VM:
+
+1. Set `AI_CPU_MODEL` in `scripts/cluster.env`, run `bash validate-repo.sh`, and copy the repo to the nodes.
+2. *To big*, only while no card is installed: first give the memory, on the node of the AI server: `qm set 207 --memory 23552`, then shut the VM down and
+   start it. Then `bash deploy-guest.sh ai`.
+3. *To small*: first `bash deploy-guest.sh ai`. Then `qm set 207 --memory 14336`, shut down, start.
+
+As a container it is `pct set 108 --memory ...` and `17-create-ai-lxc.sh`.
 
 ## Deploy
 

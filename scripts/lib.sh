@@ -190,6 +190,15 @@ storage_is_rotating() {
     return 1
 }
 
+# ai_memory_mb [big|small]: memory of the AI front with this model on the processor.
+ai_memory_mb() {
+    case "${1:-$AI_CPU_MODEL}" in
+        big) echo $(( AI_MEMORY_MB + AI_BIG_EXTRA_MB )) ;;
+        small) echo "$AI_MEMORY_MB" ;;
+        *) die "AI_CPU_MODEL must be big or small, not '${1:-$AI_CPU_MODEL}'" ;;
+    esac
+}
+
 # ai_env <regex>: matching lines from the .env of the AI front (VM or LXC), or nothing.
 # Errors stay visible: a rebuilt VM with a new host key looks like "not deployed" otherwise.
 ai_env() {

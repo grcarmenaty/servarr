@@ -61,10 +61,17 @@ with the message.
                                           a card is up   no card: the model on the processor
 ```
 
-Which model takes this role without a card is being measured; the result will be here.
+| | Second level | On this hardware |
+|---|---|---|
+| **Before the first P40** | the 35B model, compressed hard, on the processor (`AI_CPU_MODEL="big"`, docs/16) | 25 to 80 seconds for a question; 12 GB of memory |
+| **With a P40** | the 35B model as planned for the card, `local-main` | not measured: it needs the card |
+| **No card and the small model, or the AI server is off** | nobody; the decision model decides, as far as it is sure, and asks you more often | – |
 
-Which model answers is found out for every question. Nothing has to be switched over when a card arrives, or
-when it fails.
+The agent finds out for every question who is there, so it needs no setting of its own. Before the first card you have
+to make room in memory once (docs/18). If a card fails later, you are in the last row until it is back.
+
+Two opinions are combined on the careful side: a failed backup is repeated only if the first look did not call for a
+person, and two alerts count as one only if both think so.
 
 What the second level **cannot** do:
 
@@ -93,8 +100,8 @@ afterwards, run it again; it picks up the missing keys.
 Then create the new keys first, in this order:
 
 1. On the node of ntfy: `bash 11-create-core-lxcs.sh ntfy`
-2. On the node of the AI server: `qm set 207 --memory 14336`, then shut the VM down and start it.
-   As a container: `pct set 108 --memory 14336`
+2. On the node of the AI server: `qm set 207 --memory 23552`, then shut the VM down and start it. As a container:
+   `pct set 108 --memory 23552`. With `AI_CPU_MODEL="small"` it is 14336 in both cases.
 3. `bash deploy-guest.sh ai`. As a container: `bash 17-create-ai-lxc.sh`
 4. `bash 18-create-aiops-lxc.sh`
 
@@ -165,7 +172,8 @@ A careless *Right* counts towards the proof for stage 2.
 ### The exam
 
 Once after the AI server is up, and after every change of the decision model: 90 cases with
-known answers, about 10 minutes on the CPU.
+known answers (154 with Wazuh). Without a card it takes one to two hours, because the second level thinks about most of
+them. So leave it to the night: the agent takes it by itself at 02:40 when it is due. To start it now:
 
 ```bash
 pct exec 109 -- aiops exam
@@ -175,7 +183,8 @@ Each case is decided the way it would really happen, with the second level. **Ev
 pass.** So when a card arrives, the agent goes back to asking you until the new pair has taken the exam. It does
 that by itself, at 02:40 the next night.
 
-It allows no wrong go-ahead for a backup, and at most two false alarms. With Wazuh it also asks the security
+It allows no repeated backup where a person was needed, and at most two false alarms among the urgent cases, of which it must find 7 in 10. A repeat where waiting was
+better may happen twice: the gate stops it anyway, because then a lock or another backup is still there. With Wazuh it also asks the security
 questions (docs/21), which are judged separately. **If it fails**, nothing
 the model says happens by itself, but it goes on recording and asking. Rules, alerts, reports and
 stage 1 do not need it. A higher limit in `aiops/aiops.conf.example` (`limit_...`) makes the model more

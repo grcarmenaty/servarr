@@ -42,6 +42,15 @@ check "and names the port" said 'nic0'
 refute "--check: AI server missing" env NO_AI=1 bash 27-add-p40.sh --check
 mv /tmp/sys/firmware/efi /tmp/sys/firmware/x; refute "--check: legacy BIOS" bash 27-add-p40.sh --check
 refute "none of that changed anything" called 'qm create|pvesh|update-initramfs'
+# From here on with a card; before that, the AI server has to give back memory.
+touch /etc/pve/nodes/node3/qemu-server/207.conf
+refute "a card, but the big model still runs on the processor" env FAKE_GPU=p40 bash 27-add-p40.sh
+check "says where and how to make room" said 'node3\): qm set 207 --memory 14336'
+refute "and has changed nothing" called 'qm create|pvesh|update-initramfs'
+sed -i 's/^AI_CPU_MODEL=.*/AI_CPU_MODEL="small"/' cluster.env
+echo 'memory: 23552' > /etc/pve/nodes/node3/qemu-server/207.conf
+refute "the setting is changed, but the memory was not given back" env FAKE_GPU=p40 bash 27-add-p40.sh
+echo 'memory: 14336' > /etc/pve/nodes/node3/qemu-server/207.conf
 
 echo "- the first card arrives, in node2"
 export FAKE_NODE=node2 FAKE_GPU=p40

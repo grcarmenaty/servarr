@@ -84,8 +84,7 @@ Several steps run on the node where LXC 109 is now; `ha-manager status` shows wh
    pct exec 109 -- aiops reconnect 205
    ```
 
-6. *Same node*: `pct exec 109 -- aiops exam`. With Wazuh it includes the security questions and takes about
-   15 minutes. If you took it after Wazuh was in place, once is enough.
+6. The exam now includes the security questions, so it is due again. The agent takes it the next night (docs/17).
 7. **Test the alarm**, from any node:
 
    ```bash

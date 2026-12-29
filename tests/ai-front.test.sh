@@ -9,6 +9,7 @@ check "node1 leaves the AI VM to node3" bash 16-create-ai-vm.sh
 refute "and creates nothing" called 'qm create'
 check "node3 creates it" on3 bash 16-create-ai-vm.sh
 refute "without a card: it must be able to move" called hostpci
+check "with the memory for the big model" called "qm create 207 .*--memory 23552"
 check "models are not backed up" called 'qm set 207 --scsi1 vm-pool:[0-9]+,backup=0'
 : > "$CALLS"
 check "re-run changes nothing" on3 bash 16-create-ai-vm.sh
@@ -19,6 +20,7 @@ rm $V
 cp -L /tmp/stubs/pct /tmp/pct.real; rm /tmp/stubs/pct
 printf '#!/bin/bash\nif [[ $1 == push ]]; then cp "$3" /tmp/pushed-"${4##*/}"; fi\nexec -a pct bash /tmp/stubs/pct.real "$@"\n' > /tmp/stubs/pct
 sed 's/^me=.*/me=pct; echo "$FAKE_NODE pct $*" >> "$CALLS"/' /tmp/pct.real > /tmp/stubs/pct.real; chmod +x /tmp/stubs/pct*
+refute "a wrong model name stops it before anything is created" bash -c 'sed "s/^AI_CPU_MODEL=.*/AI_CPU_MODEL=Big/" -i.ok cluster.env; : > "$CALLS"; FAKE_NODE=node3 bash 16-create-ai-vm.sh; rc=$?; mv cluster.env.ok cluster.env; grep -q "qm create" "$CALLS" && rc=0; exit $rc'
 check "the LXC variant runs" on3 env OUT_pveam='x debian-13-standard_13.1-2_amd64.tar.zst' bash 17-create-ai-lxc.sh
 refute "no @TOKEN@ is left in what it installs" grep -E '@[A-Z_]+@' /tmp/pushed-provision.sh
 check "only the chat page itself may read chats" grep -q '^CORS_ALLOW_ORIGIN=http://chat.home.lan;http://10.0.0.27:3000$' /tmp/pushed-provision.sh

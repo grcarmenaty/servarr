@@ -98,7 +98,13 @@ if [[ "$GUEST_NAME" == gpu* ]]; then
 else
     env_set AI_ROLE front
     env_set COMPOSE_FILE docker-compose.yml
-    model=local-main
+    model="cpu-${AI_CPU_MODEL:-small}"
+    [[ -f "models/${model}.env" ]] || die "AI_CPU_MODEL is '${AI_CPU_MODEL:-}', but it must be big or small"
+    # Too little memory does not fail, it crawls: the model would be read from the disk again for every word.
+    if [[ "$model" == cpu-big ]] && (( $(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo) < 21000 )); then
+        die "the big model needs more memory than this machine has. On its node: qm set 207 --memory 23552, then shut it down and start it (docs/16)"
+    fi
+    env_set CPU_MODEL "$model"
     # The workers get these from here (deploy-guest.sh), so they are made once.
     for key in LLAMA_KEY_WEBUI LLAMA_KEY_AIOPS LLAMA_KEY_HASS LLAMA_KEY_ROUTER WEBUI_SECRET_KEY DECIDER_KEY; do env_secret "$key" 48; done
 fi

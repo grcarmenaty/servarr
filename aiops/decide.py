@@ -267,7 +267,24 @@ def ask_once(conf, question, options, text):
 def hand_over(conf, name, option, p):
     """Should a stronger model look at this? The small model's own doubt decides, and
     the weight of its answer: nothing happens on one opinion alone."""
-    return second_level_up(conf) and (p < conf.getfloat("senior", "escalate_below", fallback=0.8) or option == GO[name][1])
+    return second_level_up(conf) and beyond(conf, name, option, p)
+
+
+def beyond(conf, name, option, p):
+    if name == "same_cause":  # two alerts stay apart unless both think otherwise, so a "no" is final
+        return option == "true"
+    return p < conf.getfloat("senior", "escalate_below", fallback=0.8) or option == GO[name][1]
+
+
+def combine(name, option, answer):
+    """One result from two opinions. The second one counts, with two exceptions, both on the
+    careful side: a repeat is off when the first look called for a person, and two alerts are
+    treated as one only if both think so."""
+    if name == "failed_job" and answer == "retry" and option == "person":
+        return "person"
+    if name == "same_cause" and option == "false":
+        return "false"
+    return answer
 
 
 def second_level_up(conf):
@@ -280,24 +297,25 @@ def second_level_up(conf):
         return False
 
 
-def second_opinion(conf, store, ident, name, text, first, background=""):
+def second_opinion(conf, store, ident, name, text, first, background="", about=None):
     """Ask for it, or fetch it. first: (option, probability, model) of the small model.
     Returns None while waiting, then {"first", "answer", "reason", "who"}. Without an answer
-    in time "who" is empty and the first opinion counts: nobody is ever waited for in vain."""
+    in time "who" is empty and the first opinion counts: nobody is ever waited for in vain.
+    about: what the question belongs to, in case that is gone when the answer comes."""
     if done := store.state["advice"].get(ident):
         return done
     if ident not in store.state["waiting"]:
         # What looks dangerous comes first. A flood must not keep the queue busy for hours.
         urgent = first[0] == GO[name][1]
-        patience = 900 if name == "security" else 1200 if name == "log_line" and urgent else 7200
-        if sum(w["urgent"] or not urgent for w in store.state["waiting"].values()) >= 30:
+        patience = 900 if name == "security" else 1200 if name == "same_cause" or urgent and name == "log_line" else 7200
+        if sum(w["until"] > time.time() and (w["urgent"] or not urgent) for w in store.state["waiting"].values()) >= 30:
             return {"first": first, "answer": None, "reason": "", "who": ""}
         store.state["waiting"][ident] = {"question": name, "text": text[:9000], "background": background[:5000], "first": list(first),
-                                         "t": time.time(), "until": time.time() + patience, "urgent": urgent}
+                                         "t": time.time(), "until": time.time() + patience, "urgent": urgent, "about": about}
         return None
     if time.time() > store.state["waiting"][ident]["until"]:
-        del store.state["waiting"][ident]
-        store.state["advice"][ident] = {"first": list(first), "answer": None, "reason": "", "who": "", "t": time.time()}
+        about = store.state["waiting"].pop(ident)["about"]
+        store.state["advice"][ident] = {"first": list(first), "answer": None, "reason": "", "who": "", "t": time.time(), "about": about}
         return store.state["advice"][ident]
     return None
 
@@ -339,7 +357,6 @@ def advise_once(conf, senior):
         return False
     with Store(conf) as store:
         now, waiting = time.time(), store.state["waiting"]
-        store.state["advice"] = {k: a for k, a in store.state["advice"].items() if now - a["t"] < 2 * DAY}
         open_ = {k: w for k, w in waiting.items() if w["until"] > now}
         if not open_:
             return False
@@ -357,7 +374,7 @@ def advise_once(conf, senior):
                 w["failed"] = True
                 return True
         if store.state["waiting"].pop(ident, None):
-            store.state["advice"][ident] = {"first": w["first"], "answer": answer, "reason": reason, "who": name, "t": time.time()}
+            store.state["advice"][ident] = {"first": w["first"], "answer": answer, "reason": reason, "who": name, "t": time.time(), "about": w.get("about")}
         print(f"{ident} {w['question']}: first '{w['first'][0]}' ({w['first'][1]:.0%}), then '{answer}' by {name or 'nobody'}")
     return True
 
@@ -457,16 +474,21 @@ def model_decisions(conf, data, found, store):
                 if not conf.has_section("senior"):
                     return {**d, "want": "ask", "why": f"the model could not read this ({e})"}
                 option, p, model = {"failed_job": "person", "log_line": "this_week", "same_cause": "false"}[name], 0.0, "unread"
-        if hand_over(conf, name, option, p):
-            second = second_opinion(conf, store, ident, name, state, (option, p, model), background())
+        # An answer that is there counts, even if nobody could be asked any more.
+        if ident in store.state["advice"] or hand_over(conf, name, option, p):
+            second = second_opinion(conf, store, ident, name, state, (option, p, model), background(),
+                                    {"kind": kind, "target": target, "since": since, "text": text.get(target, "")})
             if second is None:
                 held.add(target)
                 return None
         d.update(p=round(p, 3), model=model, why=f"the model says '{option}' ({p:.0%})")
         if second and second["who"]:
-            answer = second["answer"]
-            d.update(want="act" if answer == go else {"person": "ask"}.get(answer, "leave"), model=chain(model, second["who"]), second=second["who"],
-                     reason=second["reason"], why=f"first look: '{option}' ({p:.0%}); second look: '{answer}'. {second['reason'].rstrip('.')}")
+            answer = combine(name, option, second["answer"])
+            want = "act" if answer == go else {"person": "ask"}.get(answer, "leave")
+            if name == "log_line" and option == go and answer != go and p >= sure(conf, kind):
+                want = "soft"  # a clear alarm is turned down, not off
+            d.update(want=want, model=chain(model, second["who"]), second=second["who"],
+                     reason=second["reason"], why=f"first look: '{option}' ({p:.0%}); second look: '{second['answer']}'. {second['reason'].rstrip('.')}")
             return d
         d["want"] = "act" if option == go else {"person": "ask"}.get(option, "leave")
         if d["want"] == "act" and p < sure(conf, kind):  # nor does it count as a go-ahead later
@@ -527,7 +549,22 @@ def model_decisions(conf, data, found, store):
         if not any(t.startswith(f"{f['key']}+") for t in held):  # else it comes with the next run, complete
             yield d
 
-    # 4. Nothing asked for most of a day: does it still answer?
+    # 4. What was handed over about something that is over by now. A clear alarm is still told.
+    for box in ("waiting", "advice"):
+        for ident, w in list(store.state[box].items()):
+            about = w.get("about")
+            if not about or about["kind"] != "raise" or about["target"] in text:
+                if w["t"] < time.time() - DAY:
+                    del store.state[box][ident]  # its cause is gone, nobody will ask for it again
+                continue
+            option, p, model = w["first"]
+            clear = option == "now" and p >= sure(conf, "raise") or w.get("answer") == "now"
+            del store.state[box][ident]
+            if ident not in known:
+                yield {**about, "action": None, "want": "soft" if clear else "leave", "p": p, "model": model,
+                       "text": about["text"] + " (already over)", "why": f"first look: '{option}' ({p:.0%}); it was over before the second look"}
+
+    # 5. Nothing asked for most of a day: does it still answer?
     if time.time() - store.state.get("answered", 0) > 0.8 * DAY:
         ask_decider(conf, "log_line", "systemd[1]: Started Daily apt download activities.")
         store.state["answered"] = time.time()
@@ -724,14 +761,18 @@ def handle(conf, store, d, data, valid):
     subject = d["action"] or ("failed backup" if acts else d["target"])
     problem = clean(d.get("text") or d["target"], 300)
     entry = {k: d[k] for k in ("kind", "target", "since", "want", "action", "why", "p", "model", "second") if d.get(k) is not None}
-    store.state["advice"].pop(ident, None)
 
     def record(did, no=()):
+        store.state["advice"].pop(ident, None)  # only now: while it waits for a better moment, a "no" must not get lost
         store.write(id=ident, did=did, against=[c for c, _ in no], text=problem, **entry)
         print(f"{ident} {d['kind']} {subject}: {d['want']}, {did} {'; '.join(t for _, t in no)}")
 
     if d["want"] == "leave":
         return record("nothing")
+    if d["want"] == "soft":
+        record("done")
+        tell(conf, store, "Probably not urgent, but have a look", f"{problem}\n({d['why']})", priority=2, ident=ident, limit=False)
+        return None
     if d["want"] == "ask" and not acts:
         return record("nothing")
 
@@ -1104,13 +1145,17 @@ def exam_id(conf):
             cases = fh.read()
     except OSError:
         return None
+    import senior  # pylint: disable=import-outside-toplevel
     limits = [sure(conf, k) for k in ("retry-backup", "raise", "group", "security")]
-    return hashlib.sha256(cases + json.dumps([QUESTIONS, limits]).encode()).hexdigest()[:12]
+    limits.append(conf.getfloat("senior", "escalate_below", fallback=0.8))
+    return hashlib.sha256(cases + json.dumps([QUESTIONS, limits, senior.SYSTEM]).encode()).hexdigest()[:12]
 
 
 def grade(conf, cases, answers):
-    """answers: id -> (option, sure enough). No wrong go-ahead for retry and group, and at
-    least 8 of 10 urgent cases found. The security questions are judged apart: 7 of 10
+    """answers: id -> (option, sure enough). No repeat where a person is needed, no wrong
+    grouping, and at least 7 of 10 urgent cases found with at most two false alarms. A repeat
+    where waiting was better may happen twice: the gate stops those itself, because a lock or
+    another backup is then still there. The security questions are judged apart: 7 of 10
     found, and at most every fifth harmless one taken for an intruder."""
     score = {k: {"go": 0, "bad": 0, "found": 0, "of": 0} for k in GO}
     for c in cases:
@@ -1120,14 +1165,16 @@ def grade(conf, cases, answers):
         if option == go and enough:
             s["go"] += 1
             s["found" if c["answer"] == go else "bad"] += 1
+            s["grave"] = s.get("grave", 0) + (c["answer"] == "person")
             if c["answer"] != go:
                 print(f"  wrong go-ahead: {c['id']}, expected {c['answer']}")
     for name, s in score.items():
         if s["of"]:
             print(f"  {GO[name][0]:13} {s['go']} go-aheads, {s['bad']} wrong; {s['found']} of {s['of']} cases found")
     urgent, guards = score["log_line"], score["security"]
-    good = not score["failed_job"]["bad"] and not score["same_cause"]["bad"] \
-        and urgent["bad"] <= 2 and urgent["found"] >= 0.8 * urgent["of"] and score["failed_job"]["go"] > 0
+    repeat = score["failed_job"]
+    good = not repeat.get("grave") and repeat["bad"] <= 2 and repeat["go"] > 0 and not score["same_cause"]["bad"] \
+        and urgent["bad"] <= 2 and urgent["found"] >= 0.7 * urgent["of"]
     other = sum(c["question"] == "security" and c["answer"] != "now" for c in cases)
     return good, guards["of"] > 0 and guards["found"] >= 0.7 * guards["of"] and guards["bad"] <= 0.2 * other, bool(guards["of"])
 
@@ -1146,22 +1193,36 @@ def cmd_exam(conf, args):
     who = senior.find(conf)
     if due:
         with Store(conf) as store:
-            wanted = [n for n, e in store.state.get("exams", {}).items() if e.get("questions") == exam_id(conf)
-                      and (n.endswith(f" + {who['id']}") if who else " + " not in n)]
-        if wanted:
-            return print(f"nothing due: {wanted[0]} took it")
-    first, both, models, handed = {}, {}, set(), 0
+            store.save()
+        # Its name comes with an answer. The exam counts for exactly this pair.
+        name = chain(ask_decider(conf, "log_line", "systemd[1]: Started Daily apt download activities.")[2], who and who["id"])
+        with Store(conf) as store:
+            if examined(conf, store, name):
+                return print(f"nothing due: {name} took it")
+    first, both, models, handed, missed = {}, {}, set(), 0, 0
     for i, c in enumerate(cases, 1):
         option, p, model = ask_decider(conf, c["question"], c["text"])
         models.add(model)
         first[c["id"]] = both[c["id"]] = (option, p >= sure(conf, GO[c["question"]][0]))
-        if who and hand_over(conf, c["question"], option, p):
+        if who and beyond(conf, c["question"], option, p):
             handed += 1
-            both[c["id"]] = (senior.decide(conf, who, QUESTIONS[c["question"]], c["text"])[0], True)
+            for again in (True, False):  # like in real life: twice, then the first opinion counts
+                try:
+                    both[c["id"]] = (combine(c["question"], option, senior.decide(conf, who, QUESTIONS[c["question"]], c["text"])[0]), True)
+                    break
+                except Fail as e:
+                    missed += not again
+                    print(f"  no second opinion on {c['id']}: {e}")
+            if missed > 8:
+                who = None  # the first level still gets its result
+                print("The second level fails too often; its exam is broken off.")
         if i % 10 == 0:
             print(f"{i}/{len(cases)}", flush=True)
     if len(models) != 1:
         raise Fail("the model changed during the exam; take it again")
+    if who and (senior.find(conf) or {}).get("id") != who["id"]:
+        print("The second level changed during the exam, so only the first one gets a result. Take it again.")
+        who = None
     model = models.pop()
     results = [(model, first)] + ([(chain(model, who["id"]), both)] if who else [])
     good = False

@@ -48,6 +48,7 @@ if [[ "${1:-}" == --check ]]; then
         elif storage_is_rotating "$GPU_STORAGE"; then fixme "'${GPU_STORAGE}' is on a hard disk: plan a small SSD, or local-dense for this node (docs/18)"
         else good "'${GPU_STORAGE}' is not on a hard disk"; fi
     fi
+    if [[ "$AI_CPU_MODEL" == big ]]; then echo "  When the card is here: AI_CPU_MODEL=\"small\" first. This script then says how."; fi
     if [[ -n "$(ai_env '^LLAMA_KEY_ROUTER=')" ]]; then good "the AI server is deployed"
     else fixme "the AI server is not deployed yet: 16-create-ai-vm.sh, then deploy-guest.sh ai"; fi
     slots="$(dmidecode -t slot 2>/dev/null | awk -F': ' '/Designation/ {d=$2} /^\tType:/ {t=$2} /Current Usage/ {printf "        %-24s %-28s %s\n", d, t, $2}' || true)"
@@ -69,6 +70,17 @@ log "Found the card at ${CARD}: $(lspci -s "$CARD" | head -1 | cut -d: -f3-)"
 # ── everything that can be checked before anything changes ───────────────
 [[ -n "$(ai_env '^LLAMA_KEY_ROUTER=')" ]] \
     || die "the AI server does not run yet, or predates GPU workers: 16-create-ai-vm.sh, then deploy-guest.sh ai"
+# Its VM needs the memory that the big model on the processor takes now.
+ai="$AI_VMID"; tool=qm; again="deploy-guest.sh ai"
+if [[ -n "$(guest_conf "$AI_LXC_ID")" ]]; then ai="$AI_LXC_ID"; tool=pct; again="17-create-ai-lxc.sh on the node of the AI server"; fi
+has="$(sed -n '/^\[/q; s/^memory: *\([0-9]*\).*/\1/p' "$(guest_conf "$ai")" 2>/dev/null || true)"
+if [[ "$AI_CPU_MODEL" != small ]] || (( ${has:-0} > $(ai_memory_mb small) )); then
+    die "first make room, the card takes over the work of the big model (docs/18):
+       1. set AI_CPU_MODEL=\"small\" in scripts/cluster.env and copy the repo to all nodes
+       2. ${again}
+       3. on the node of the AI server ($(guest_node "$ai")): ${tool} set ${ai} --memory $(ai_memory_mb small), then shut ${ai} down and start it
+       4. run this script again"
+fi
 # The card shows its 24 GB through one large window. An older BIOS setting
 # leaves no room for it, and then the driver fails inside the VM. A window that
 # got no address still shows its size, but starts at 0.

@@ -239,14 +239,18 @@ def first(s, e):
             bool(before(s, e)), -e["level"], -e["t"])
 
 
-def ask_all(conf, known, store):
-    """Put what waits to the model, for at most 200 seconds. The rest waits for the next run."""
-    begun = time.time()
-    # What was handed to the second level, and is answered or has waited long enough.
+def collect(conf, known, store):
+    """What was handed to the second level, and is answered or has waited long enough. Comes
+    before everything else: these alarms must not depend on whether Wazuh still answers."""
     for key, e in list(store.state["security"]["pending"].items()):
         if "ident" in e and (second := decide.second_opinion(conf, store, e["ident"], "security", "", e["first"])):
             store.state["advice"].pop(e["ident"], None)
             finish(conf, known, store, key, second)
+
+
+def ask_all(conf, known, store):
+    """Put what waits to the model, for at most 200 seconds. The rest waits for the next run."""
+    begun = time.time()
     longest = 0
     for _ in range(16):
         s, now = store.state["security"], time.time()
@@ -320,7 +324,7 @@ def verdict(conf, known, store, e, option, p, model, second):
         return
     exam = decide.examined(conf, store, decide.chain(model, who))
     if last != "now":  # the second look disagrees with a clear alarm: that is worth knowing, not worth hiding
-        priority, title = 2, f"Probably harmless, but have a look: {on}"
+        priority, title = (3, f"Look at this: {on}") if last == "look" else (2, f"Probably harmless, but have a look: {on}")
     elif not sure:
         # Text planted by an intruder makes the model less sure long before it turns it around.
         priority, title = 2, f"Not sure, but have a look: {on}"
@@ -412,6 +416,7 @@ def cmd_guard(conf, _args):
             s.setdefault(key, start)
         known = machines(conf)
         decide.send_again(conf, store)
+        collect(conf, known, store)
         try:
             feed = fetch(conf, s["since"])
         except Fail as e:
@@ -485,11 +490,14 @@ def rules(conf, store, known, feed, now):
             old = s["pending"].get(key)
             s["pending"][key] = {**(old or {}), **e, "n": e["n"] + (old["n"] if old else 0)}
     for key, e in list(s["pending"].items()):
-        if now - e["t"] > 6 * HOUR:  # the model was away or too busy: then you have to
+        if "ident" not in e and now - e["t"] > 6 * HOUR:  # the model was away or too busy: then you have to
             del s["pending"][key]
             s["day"]["look"] = (s["day"]["look"] + [clean(f"not judged, the model did not get to it: {e['agent']}: {e['what']} {e['file']}", 200)])[-60:]
-    if len(s["pending"]) > 400:
-        s["pending"] = dict(sorted(s["pending"].items(), key=lambda kv: first(s, kv[1]))[:400])
+    # A flood may push out what nobody has looked at yet, but not what waits for the second look.
+    new = sorted((k for k, e in s["pending"].items() if "ident" not in e), key=lambda k: first(s, s["pending"][k]))
+    for key in new[400:]:
+        e = s["pending"].pop(key)
+        s["day"]["crowded"][e["agent"]] = s["day"]["crowded"].get(e["agent"], 0) + e["n"]
 
     # The last hour, for the context, and on which days each rule was seen before today.
     s["recent"] = [b for items in near.values() for b in [{k: b[k] for k in ("t", "agent", "rule", "what")} for b in items if now - b["t"] < HOUR][-300:]]

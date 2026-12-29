@@ -64,5 +64,15 @@ kill $g2; check "node2 dies: node1 carries on" soon "200 gpu1"
 rm /tmp/ready.gpu1; check "the last card fails: back to the CPU" soon "200 cpu"
 srv 127.0.1.10 cpu local-main; echo 127.0.1.10 > /tmp/llama.ip; kill $cpu
 check "an update gives the CPU model's container another address: found again" soon "200 cpu"
+cat > /tmp/slow.py <<'P'
+import select, socket, time
+s = socket.create_server(("127.0.1.11", 8080)); s.settimeout(20)
+c, _ = s.accept(); c.recv(5000); t = time.time()
+try: gone = select.select([c], [], [], 10)[0] and not c.recv(1)      # the caller hung up?
+except ConnectionResetError: gone = True
+open("/tmp/slow", "w").write("hung up" if gone and time.time() - t < 5 else "still busy")
+P
+python3 /tmp/slow.py & echo 127.0.1.11 > /tmp/llama.ip; sleep 1.5
+check "a caller who gives up does not keep the model busy" bash -c "curl -s -m 1 -d '{}' http://127.0.0.1:8080/v1/chat/completions; sleep 4; grep -q 'hung up' /tmp/slow"
 check "status page" bash -c 'curl -s http://127.0.0.1:8404/ | grep -q gpu_main'
 kill $dns; finish

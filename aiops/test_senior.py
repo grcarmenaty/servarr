@@ -152,6 +152,20 @@ class Second(test_guard.Guard):
         self.watch()
         self.assertEqual(self.titles(), [(2, "Probably harmless, but have a look: servarr")])
 
+    def test_two_opinions_on_the_careful_side(self):
+        for name, option, answer, want in (("failed_job", "person", "retry", "person"), ("failed_job", "wait", "retry", "retry"), ("failed_job", "retry", "person", "person"),
+                                           ("same_cause", "false", "true", "false"), ("same_cause", "true", "false", "false"), ("security", "expected", "now", "now")):
+            self.assertEqual(decide.combine(name, option, answer), want)
+
+    def test_an_urgent_warning_that_is_overruled_still_arrives(self):
+        self.stage(2)
+        self.option["choice"], self.verdict = "now", "this_week"
+        self.api["/cluster/resources"][2]["disk"] = 75
+        self.tick()
+        self.advise()
+        self.tick()
+        self.assertEqual(self.titles(), [(2, "Probably not urgent, but have a look")])
+
     def test_an_unsure_alarm_that_is_overruled_stays_on_the_list(self):
         self.option["choice"], self.p = "now", 0.5
         self.watch(self.odd())
@@ -174,7 +188,7 @@ class Second(test_guard.Guard):
         self.option["choice"], self.p = "expected", 0.5
         for i in range(4):
             self.watch(*[test_guard.alert(9000 + 20 * i + j, "noise", log=f"n{'y' * (20 * i + j)}") for j in range(12)])
-        self.assertLessEqual(len(decide.peek(self.conf, "waiting")), 30)
+        self.assertLessEqual(sum(w["until"] > self.clock.return_value for w in decide.peek(self.conf, "waiting").values()), 30)
         self.option["choice"], self.p, self.verdict = "now", 0.9, "now"
         self.watch(self.odd())
         with mock.patch("builtins.print"):
@@ -238,7 +252,98 @@ class Second(test_guard.Guard):
         self.tick(10)
         self.assertTrue(any("retry-backup" in m["title"] for m in self.messages()))
 
+    def test_a_no_is_not_lost_while_the_moment_is_wrong(self):
+        self.passed(f"{test_decide.MODEL} + {CPU}", test_decide.MODEL)
+        self.failed_backup(p=0.95, then="person")
+        self.api["/cluster/resources"][0]["lock"] = "backup"
+        self.tick()
+        self.clock.return_value += 3 * 3600  # nobody has seen the second level since
+        del self.api["/cluster/resources"][0]["lock"]
+        self.tick()
+        self.assertEqual(self.posts(), [])
+
+    def test_an_answer_counts_even_when_the_second_level_is_gone_again(self):
+        self.passed(test_decide.MODEL)
+        self.failed_backup(p=0.95, then="person")
+        self.clock.return_value += 1900
+        self.tick()
+        self.assertEqual(self.posts(), [])
+
+    def test_an_urgent_warning_that_is_over_is_still_told(self):
+        self.option["choice"], self.verdict = "now", "now"
+        self.api["/cluster/resources"][2]["disk"] = 75
+        self.tick()
+        self.api["/cluster/resources"][2]["disk"] = 10
+        self.clock.return_value += 7200
+        self.tick()
+        self.assertEqual([t for _, t in self.titles()], ["Probably not urgent, but have a look"])
+        self.assertIn("already over", self.messages()[0]["message"])
+
+    def test_dead_questions_do_not_fill_the_queue(self):
+        self.option["choice"], self.p = "harmless", 0.5
+        self.api["/cluster/resources"][2]["disk"] = 75
+        self.tick()
+        self.assertEqual(len(decide.peek(self.conf, "waiting")), 1)
+        self.api["/cluster/resources"][2]["disk"] = 10
+        self.tick(6)
+        self.assertEqual(len(decide.peek(self.conf, "waiting")), 0)
+
+    def test_a_flood_does_not_push_out_what_waits(self):
+        self.option["choice"], self.verdict = "now", "now"
+        self.watch(self.odd())
+        self.option["choice"] = "expected"
+        for r in (5710, 5716, 5760):
+            self.watch(*[test_guard.alert(r, "refused", level=5, srcip=f"198.51.{i // 200}.{i % 200}", log=f"x{'z' * (i % 9)}") for i in range(290)])
+        self.advise()
+        self.watch()
+        self.assertIn("Look at this: servarr", [t for _, t in self.titles()])
+
+    def test_the_alarm_comes_although_wazuh_is_gone(self):
+        self.option["choice"], self.verdict = "now", "now"
+        self.watch(self.odd())
+        self.advise()
+        self.feed.answer = lambda *_: (503, {})
+        with self.assertRaises(aiops.Fail):
+            self.watch()
+        self.assertEqual([t for _, t in self.titles()], ["Look at this: servarr"])
+
+    def test_a_card_that_comes_up_does_not_answer_for_the_processor(self):
+        self.conf["senior"]["cpu_url"] = self.conf["senior"]["gpu_url"]  # as installed: one router
+        who = senior.find(self.conf)
+        self.assertEqual(who["id"], CPU)
+        self.card = True
+        with self.assertRaisesRegex(aiops.Fail, "card has come up"):
+            senior.decide(self.conf, who, decide.QUESTIONS["security"], "x")
+
     # -- exam --
+    def unsure(self):
+        """The first level hesitates about everything."""
+        self.decider.answer = lambda _m, _p, b: (200, {"model": test_decide.MODEL, "answers": {"q": {"noul": .5, "probabilities": (
+            lambda o: {x: 1 / len(o) for x in o})(json.loads(b)["questions"]["q"]["criteria"])}}})
+
+    def test_the_exam_asks_the_second_level_even_if_nobody_has_seen_it_yet(self):
+        self.clock.return_value += 7200
+        self.unsure()
+        self.assertRegex(self.run_cmd(decide.cmd_exam, due=False), r"1[0-9]{2} handed over")
+
+    def test_an_exam_with_a_failing_second_level_still_grades_the_first(self):
+        self.unsure()
+        self.cpu.answer = lambda path, body: self.reply("", "cpu", path, body) if path.endswith("/models") else (503, "", {})
+        out = self.run_cmd(decide.cmd_exam, due=False)
+        self.assertIn("broken off", out)
+        with decide.Store(self.conf) as s:
+            self.assertEqual(list(s.state["exams"]), [test_decide.MODEL])
+
+    def test_a_new_first_model_is_due_as_well(self):
+        self.unsure()
+        self.passed(f"old + {CPU}")
+        self.assertNotIn("nothing due", self.run_cmd(decide.cmd_exam, due=True))
+
+    def test_a_changed_limit_needs_a_new_exam(self):
+        before = decide.exam_id(self.conf)
+        self.conf["senior"]["escalate_below"] = "0.9"
+        self.assertNotEqual(before, decide.exam_id(self.conf))
+
     def test_the_exam_grades_the_pair_and_the_first_alone(self):
         with open(decide.cases_path()) as fh:
             cases = json.load(fh)
@@ -246,7 +351,8 @@ class Second(test_guard.Guard):
 
         def first(_m, _p, body):
             q = json.loads(body)
-            want, crit = right[q["state"]]["answer"], q["questions"]["q"]["criteria"]
+            crit = q["questions"]["q"]["criteria"]
+            want = right[q["state"]]["answer"] if q["state"] in right else list(crit)[0]  # the greeting before the exam
             a = {"noul": .6 if want == "true" else .4} if "true" in crit else {"probabilities": {o: .6 if o == want else .4 / (len(crit) - 1) for o in crit}}
             return 200, {"model": test_decide.MODEL, "answers": {"q": a}}
 
@@ -257,7 +363,7 @@ class Second(test_guard.Guard):
             return 200, "", {"choices": [{"message": {"content": json.dumps({"reasoning": "r", "answer": right[text]["answer"]})}}]}
         self.decider.answer, self.cpu.answer = first, second
         out = self.run_cmd(decide.cmd_exam, due=False)
-        self.assertIn("154 of 154 right, 154 handed over", out)
+        self.assertIn("154 of 154 right, 139 handed over", out)  # 15 times "not the same cause", which is final
         with decide.Store(self.conf) as s:
             exams = s.state["exams"]
         self.assertTrue(exams[f"{test_decide.MODEL} + {CPU}"]["passed"])

@@ -4,7 +4,8 @@ source /repo/tests/lib.sh
 useradd -m cloud; cd /root/servarr/ai || exit 1; cp ../scripts/guest-lib.sh .
 sed -i 's/^ID=.*/ID=ubuntu/' /etc/os-release
 mkdir -p /proc-fake /var/lib /etc/apt/preferences.d; echo boot1 > /tmp/boot
-sed -i 's#/proc/sys/kernel/random/boot_id#/tmp/boot#g' bootstrap.sh
+sed -i 's#/proc/sys/kernel/random/boot_id#/tmp/boot#g; s#/proc/meminfo#/tmp/meminfo#' bootstrap.sh
+echo 'MemTotal: 14500000 kB' > /tmp/meminfo
 printf '#!/bin/sh\necho "fetch $*" >> $CALLS\n' > fetch-models.sh
 site() { printf 'DOMAIN=home.lan\nTIMEZONE=Europe/Madrid\nGPU_MODEL=%s\nGUEST_NAME=%s\n' "${2:-}" "$1" > site.env; }
 for c in python3 docker timedatectl cloud-init nvidia-ctk mountpoint blkid usermod; do ln -sf _record /tmp/stubs/$c; done
@@ -19,7 +20,17 @@ check "it runs the front's stack" grep -qx COMPOSE_FILE=docker-compose.yml .env
 check "a key for each of the four clients" test "$(sort -u secrets/llama_keys | grep -cE '^[0-9a-f]{48}$')" -eq 4
 check "the router's key is one of them" grep -qxF "$(sed -n 's/^LLAMA_KEY_ROUTER=//p' .env)" secrets/llama_keys
 check "keys are private" test "$(stat -c %a secrets/llama_keys)" = 600
-check "fetches the model" called 'fetch local-main'
+check "fetches the small model" called 'fetch cpu-small'
+check "and runs it" grep -qx CPU_MODEL=cpu-small .env
+echo AI_CPU_MODEL=big >> site.env
+refute "the big one needs more memory than this" boot
+check "and says how to give it" said 'qm set'
+echo 'MemTotal: 24000000 kB' > /tmp/meminfo; : > "$CALLS"
+check "with enough of it" boot
+check "it is fetched" called 'fetch cpu-big'
+check "and runs" grep -qx CPU_MODEL=cpu-big .env
+check "every model of the list has its settings" bash -c 'awk "\$1 == \"front\" {print \$2, \$5}" models.tsv | while read -r n f; do grep -qx "LLAMA_ARG_MODEL=/models/$f" "models/$n.env" || exit 1; done'
+sed -i /AI_CPU_MODEL/d site.env
 check "and the decision model" called 'fetch decider'
 check "which has a key of its own" grep -qxF "$(sed -n 's/^DECIDER_KEY=//p' .env)" secrets/decider_keys
 refute "that does not open the chat models" grep -qxF "$(cat secrets/decider_keys)" secrets/llama_keys

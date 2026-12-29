@@ -95,6 +95,8 @@ def decide(conf, who, question, text, background=""):
         served, reply = call(f"{who['url']}/chat/completions", who["key"], body, conf.getint("senior", f"{who['kind']}_timeout", fallback=600))
         if who["kind"] == "gpu" and not served.startswith("gpu"):
             raise Fail("the card went away in the middle of the question")
+        if who["kind"] == "cpu" and served.startswith("gpu"):
+            raise Fail("a card has come up, ask that one")
         choice = reply["choices"][0]
         if choice.get("finish_reason") == "length":
             raise Fail("the answer did not come to an end")

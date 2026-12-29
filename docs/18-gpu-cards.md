@@ -13,7 +13,7 @@ already prepared for all of them, so the first can go into **any** node.
 
 | Cards | You get |
 |-------|---------|
-| none | the small 4B model on the CPU |
+| none | the model on the CPU: the big one before the first card, the small 4B one after it (docs/16) |
 | 1 | the 35B model for chat and reports. If its node fails, back to the CPU model |
 | 2 | the same, for more people at once, and **the AI survives a node failure** |
 | 3 | even more at once, or a different job for the third card |
@@ -81,6 +81,9 @@ The deploy measures the disk and tells you if it is too slow.
 
 One node at a time. Do not open the next one before Ceph is healthy again.
 
+0. **First card? Make room.** The big model on the processor (docs/16) and a card do not fit in memory together.
+   Set `AI_CPU_MODEL="small"` and follow *To small* there. Until the card answers, the maintenance agent
+   asks you more often. Script 27 refuses to go on before this is done.
 1. **Empty the node.** *Any node*, here for node2:
    ```bash
    ha-manager crm-command node-maintenance enable node2

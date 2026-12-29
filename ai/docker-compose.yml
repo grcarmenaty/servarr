@@ -39,7 +39,7 @@ services:
     labels: # recreates the container when the keys change
       config-sum: ${LLAMA_CONFIG_SUM:-}
     command: --api-key-file /run/secrets/llama_keys
-    env_file: ./models/cpu.env
+    env_file: ./models/${CPU_MODEL:-cpu-small}.env
     volumes:
       - /mnt/models/gguf:/models:ro
       - ./secrets/llama_keys:/run/secrets/llama_keys:ro
