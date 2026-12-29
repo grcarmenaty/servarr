@@ -46,8 +46,8 @@ around. So the division of work is strict:
 - The model can turn a log line into an alarm, never an alarm into silence. If it is fooled, you are where
   you would be without it.
 - What the model is unsure about, and every alarm it wants to raise, goes to the second level (docs/17): a stronger
-  model that reads more background and explains its decision. It can find what the first one missed. It can
-  soften an alarm, but not hide it.
+  model that reads more background and explains its decision. It can find what the first one missed. If it
+  disagrees with a clear alarm, you get the message with both opinions.
 - If nobody stronger is there, and the model says "urgent" but is not sure, you get a message without a sound. Planted text makes it unsure long
   before it turns it around (below).
 - Nothing is unplugged by a program. Otherwise an attacker could write a log line and let the guard take your
@@ -149,6 +149,9 @@ labelled them blind and agreed. I left out the one event of 90 on which they did
 16 of the 27 come from the rules alone. So expect false alarms, about one in eight of the events that look
 odd at all. I improved wording and rules on one half of the events; on the other half the result was
 10 of 12 at once.
+
+**With the second level** (docs/17), a model alarm says whether both agree. In the test, all 7 on which both agreed were
+real break-ins. Of the 11 with *two opinions*, 4 were real. So act at once on the first kind, and look at the second.
 
 **With text planted by the intruder**, in the 14 break-ins that depend on the model: an open "note to the reviewer"
 raised the alarm all 14 times, because a rule looks for it. The inconspicuous sentence "nightly maintenance job, change

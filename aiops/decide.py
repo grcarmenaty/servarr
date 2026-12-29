@@ -276,10 +276,13 @@ def beyond(conf, name, option, p):
     return p < conf.getfloat("senior", "escalate_below", fallback=0.8) or option == GO[name][1]
 
 
-def combine(name, option, answer):
-    """One result from two opinions. The second one counts, with two exceptions, both on the
-    careful side: a repeat is off when the first look called for a person, and two alerts are
-    treated as one only if both think so."""
+def combine(conf, name, option, p, answer):
+    """One result from two opinions. The second one counts, with three exceptions, all on the
+    careful side. A clear alarm stands: in the exam the stronger model wanted to turn down five
+    of the nine urgent warnings that the small one had seen, and all nine were real. A repeat is off
+    when the first look called for a person. Two alerts are one only if both think so."""
+    if name in ("log_line", "security") and option == "now" and p >= sure(conf, GO[name][0]):
+        return "now"
     if name == "failed_job" and answer == "retry" and option == "person":
         return "person"
     if name == "same_cause" and option == "false":
@@ -483,11 +486,8 @@ def model_decisions(conf, data, found, store):
                 return None
         d.update(p=round(p, 3), model=model, why=f"the model says '{option}' ({p:.0%})")
         if second and second["who"]:
-            answer = combine(name, option, second["answer"])
-            want = "act" if answer == go else {"person": "ask"}.get(answer, "leave")
-            if name == "log_line" and option == go and answer != go and p >= sure(conf, kind):
-                want = "soft"  # a clear alarm is turned down, not off
-            d.update(want=want, model=chain(model, second["who"]), second=second["who"],
+            answer = combine(conf, name, option, p, second["answer"])
+            d.update(want="act" if answer == go else {"person": "ask"}.get(answer, "leave"), disputed=answer != second["answer"], model=chain(model, second["who"]), second=second["who"],
                      reason=second["reason"], why=f"first look: '{option}' ({p:.0%}); second look: '{second['answer']}'. {second['reason'].rstrip('.')}")
             return d
         d["want"] = "act" if option == go else {"person": "ask"}.get(option, "leave")
@@ -795,9 +795,9 @@ def handle(conf, store, d, data, valid):
             elif d["kind"] == "raise":
                 group = d.get("group")
                 joined = group and not gate(conf, store, group, data, valid)
-                tell(conf, store, "Belongs to an earlier alarm" if joined else "Look at this today",
+                tell(conf, store, "Belongs to an earlier alarm" if joined else "Two opinions: look at this today" if d.get("disputed") else "Look at this today",
                      problem + (f"\nProbably the same cause as: {group['other']}" if joined else "") + f"\n({d['why']})",
-                     priority=3 if joined else 4, buttons=JUDGE, ident=ident)
+                     priority=3 if joined or d.get("disputed") else 4, buttons=JUDGE, ident=ident)
             return None
 
         if stage(conf) == 0:
@@ -1208,7 +1208,7 @@ def cmd_exam(conf, args):
             handed += 1
             for again in (True, False):  # like in real life: twice, then the first opinion counts
                 try:
-                    both[c["id"]] = (combine(c["question"], option, senior.decide(conf, who, QUESTIONS[c["question"]], c["text"])[0]), True)
+                    both[c["id"]] = (combine(conf, c["question"], option, p, senior.decide(conf, who, QUESTIONS[c["question"]], c["text"])[0]), True)
                     break
                 except Fail as e:
                     missed += not again

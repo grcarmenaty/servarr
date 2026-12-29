@@ -50,8 +50,12 @@ The decision model answers in one glance, in seconds. It does not decide alone w
 - **its answer would have an effect**: an action, an alarm, a message.
 
 Then a stronger model takes over. It reads the same text and what the agent knows about the machine, writes
-two to four sentences of reasoning, and picks one of the same options. **Its answer counts.** You get the reasoning
-with the message.
+two to four sentences of reasoning, and picks one of the same options. **Its answer counts**, with three
+exceptions on the careful side:
+
+- **A clear alarm stands.** If the second level disagrees, you get both opinions.
+- A failed backup is not repeated if the first look called for a person.
+- Two alerts count as one only if both think so.
 
 ```
  question ──► decision model ──sure, and nothing would happen──► done
@@ -70,16 +74,27 @@ with the message.
 The agent finds out for every question who is there, so it needs no setting of its own. Before the first card you have
 to make room in memory once (docs/18). If a card fails later, you are in the last row until it is back.
 
-Two opinions are combined on the careful side: a failed backup is repeated only if the first look did not call for a
-person, and two alerts count as one only if both think so.
+**What it brings**, in the 154 cases of the exam, without a card:
+
+| | Decision model alone | With the second level |
+|---|---|---|
+| Right answers | 112 | 131 |
+| Failed backups rightly repeated, of 10 | 3 | 8 |
+| ... wrongly, where a person was needed | 0 | 0 |
+| Two alerts rightly seen as one, of 15 | 7 | 14 |
+| Urgent warnings found, of 10 | 9 | 9 |
+
+The first exception comes from this test. Left to itself, the stronger model would have turned down five of the nine urgent
+warnings, and all nine were real. It judges better, but it also calms down too easily. I wrote the rule after seeing
+these cases, so stage 0 has to show whether it holds in your house. A 9B model was tested, too: it was no better than the
+small one, only slower.
 
 What the second level **cannot** do:
 
 - **Loosen a guardrail.** Every condition below holds for it, too. It only replaces the answer.
 - **Hold something up.** Alarms of the rules never pass through it. If it does not answer in 15 minutes
   (security) or two hours (a failed backup), the first answer counts.
-- **Hide an alarm.** If the decision model was clearly alarmed and the second level disagrees, you still get a
-  message, without a sound and with both opinions.
+- **Switch off an alarm.** See the first exception.
 
 `pct exec 109 -- aiops status` shows who it is, what waits for it, and how much it has decided.
 

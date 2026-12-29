@@ -145,17 +145,19 @@ class Second(test_guard.Guard):
         self.watch()
         self.assertEqual(self.titles(), [(3, "Look at this: servarr")])
 
-    def test_a_clear_alarm_is_softened_but_never_hidden(self):
+    def test_a_clear_alarm_stands_with_both_opinions(self):
         self.option["choice"] = "now"
         self.watch(self.odd())
         self.advise()
         self.watch()
-        self.assertEqual(self.titles(), [(2, "Probably harmless, but have a look: servarr")])
+        self.assertEqual(self.titles(), [(3, "Two opinions, have a look: servarr")])
+        self.assertIn("Second look, by a stronger model: 'expected'", self.messages()[0]["message"])
 
     def test_two_opinions_on_the_careful_side(self):
-        for name, option, answer, want in (("failed_job", "person", "retry", "person"), ("failed_job", "wait", "retry", "retry"), ("failed_job", "retry", "person", "person"),
+        for name, option, answer, want in (("log_line", "now", "harmless", "now"), ("security", "now", "expected", "now"), ("failed_job", "person", "retry", "person"), ("failed_job", "wait", "retry", "retry"), ("failed_job", "retry", "person", "person"),
                                            ("same_cause", "false", "true", "false"), ("same_cause", "true", "false", "false"), ("security", "expected", "now", "now")):
-            self.assertEqual(decide.combine(name, option, answer), want)
+            self.assertEqual(decide.combine(self.conf, name, option, 0.9, answer), want)
+        self.assertEqual(decide.combine(self.conf, "log_line", "now", 0.6, "harmless"), "harmless")  # not a clear one
 
     def test_an_urgent_warning_that_is_overruled_still_arrives(self):
         self.stage(2)
@@ -164,7 +166,17 @@ class Second(test_guard.Guard):
         self.tick()
         self.advise()
         self.tick()
-        self.assertEqual(self.titles(), [(2, "Probably not urgent, but have a look")])
+        self.assertEqual([t for _, t in self.titles() if "urgent" not in t], ["I would have: send a warning at once instead of in the daily report"])
+        self.prove("raise")
+        self.passed(f"{test_decide.MODEL} + {CPU}")
+        self.api["/cluster/resources"][2]["disk"] = 10
+        self.tick(6)
+        self.api["/cluster/resources"][2]["disk"] = 75
+        self.look_for()
+        self.tick()
+        self.advise()
+        self.tick()
+        self.assertEqual(self.titles()[-1], (3, "Two opinions: look at this today"))
 
     def test_an_unsure_alarm_that_is_overruled_stays_on_the_list(self):
         self.option["choice"], self.p = "now", 0.5

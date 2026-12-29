@@ -316,18 +316,18 @@ def verdict(conf, known, store, e, option, p, model, second):
     text = clean(f"{on}: {e['what']}{' ' + e['file'] if e['file'] else ''}", 200) + (f" ({e['n']}x)" if e["n"] > 1 else "")
     said = f"First look: '{option}' ({p:.0%}). Second look, by a stronger model: '{second['answer']}'. {second['reason']}" if who else \
         f"The decision model says '{option}' ({p:.0%})."
-    last, sure = (second["answer"], True) if who else (option, p >= decide.sure(conf, "security"))
-    if last != "now" and not (option == "now" and p >= decide.sure(conf, "security")):
+    last = decide.combine(conf, "security", option, p, second["answer"]) if who else option
+    if last != "now":
         started = any(STARTS.match(f) for f in e["files"])
         if last == "look" or option != "expected" or started:  # a new cron job or service is worth a line, whatever they think
             s["day"]["look"] = (s["day"]["look"] + [text])[-60:]
         return
     exam = decide.examined(conf, store, decide.chain(model, who))
-    if last != "now":  # the second look disagrees with a clear alarm: that is worth knowing, not worth hiding
-        priority, title = (3, f"Look at this: {on}") if last == "look" else (2, f"Probably harmless, but have a look: {on}")
-    elif not sure:
+    if not who and p < decide.sure(conf, "security"):
         # Text planted by an intruder makes the model less sure long before it turns it around.
         priority, title = 2, f"Not sure, but have a look: {on}"
+    elif who and second["answer"] != "now":  # a clear alarm stands, but you should know that the second look disagrees
+        priority, title = 3, f"Two opinions, have a look: {on}"
     elif exam.get("security"):
         priority, title = 4, f"This could be an intruder: {on}"
     else:
